@@ -29,7 +29,8 @@ let package = Package(
             name: "SimpleCommon",
             dependencies: [
                 .product(name: "CloudKitSyncMonitor", package: "CloudKitSyncMonitor")
-            ]),
+            ],
+            resources: [.process("Resources")]),
         .testTarget(
             name: "SimpleCommonTests",
             dependencies: ["SimpleCommon"]),
