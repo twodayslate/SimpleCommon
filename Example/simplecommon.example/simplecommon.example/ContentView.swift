@@ -50,17 +50,24 @@ private struct PagesDemoView: View {
     @State private var count = 3
 
     var body: some View {
-        SimplePageGrid(layout.launcherPages, accessibilityLabel: { demoPageTitles[$0] ?? $0 },
-                       accessibilityIdentifier: { "launch-page-\($0)" },
-                       onSelect: { selected = $0 },
-                       onReorder: { initial, proposed in layout.setLauncherOrder(proposed, from: initial) },
-                       contextMenu: { page in
-            UIMenu(children: [SimplePageGridMenu.tabVisibility(isVisible: layout.isVisible(page),
-                                                              canHide: layout.canHide(page)) {
-                layout.setVisible($0, for: page)
-            }])
-        }) { page in
-            DemoPageCard(page: page, count: count)
+        SimplePageGrid(layout.launcherPages) { page in
+            Button { selected = page } label: {
+                DemoPageCard(page: page, count: count).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("launch-page-\(page)")
+            .contextMenu {
+                Button {
+                    layout.setVisible(!layout.isVisible(page), for: page)
+                } label: {
+                    Label(layout.isVisible(page) ? "Hide from Tabs" : "Show in Tabs",
+                          systemImage: layout.isVisible(page) ? "pin.slash" : "pin")
+                }
+                .disabled(layout.isVisible(page) && !layout.canHide(page))
+            }
+        }
+        .onReorder { initial, proposed in
+            layout.setLauncherOrder(proposed, from: initial)
         }
         .navigationTitle("Pages")
         .toolbar {

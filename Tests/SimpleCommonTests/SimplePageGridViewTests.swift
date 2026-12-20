@@ -228,7 +228,7 @@ import UIKit
     func testSwiftUICardsInheritEnvironmentAndRetainStateOnContentRefresh() async throws {
         let probe = CardProbe()
         func root(_ marker: String) -> some View {
-            SimplePageGrid(["a", "b"], onReorder: { _, _ in true }) { id in
+            SimplePageGrid(["a", "b"]) { id in
                 EnvironmentCard(id: id, probe: probe)
             }.environment(\.pageGridTestMarker, marker)
         }
@@ -254,6 +254,178 @@ import UIKit
         let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
         XCTAssertGreaterThanOrEqual(cell.frame.height, 108)
         XCTAssertLessThan(cell.frame.height, 500)
+        XCTAssertFalse(grid.configuration.allowsReordering)
+        XCTAssertFalse(grid.collectionView.allowsSelection)
+        XCTAssertFalse(cell.isAccessibilityElement)
+        XCTAssertFalse(cell.contentView.accessibilityElementsHidden)
+        XCTAssertTrue(try XCTUnwrap(cell as? SimplePageGridCell).handle.isHidden)
+        XCTAssertTrue(cell.accessibilityCustomActions?.isEmpty ?? true)
+    }
+
+    func testSwiftUIReorderModifierCanBeRemovedWithoutResettingCardState() async throws {
+        let probe = CardProbe()
+        var pages = ["a", "b"]
+        var accept = false
+        var proposals: [[String]] = []
+        let commit: ([String], [String]) -> Bool = { initial, proposed in
+            XCTAssertEqual(initial, pages)
+            proposals.append(proposed)
+            if accept { pages = proposed }
+            return accept
+        }
+        func root(_ action: (([String], [String]) -> Bool)?) -> some View {
+            SimplePageGrid(pages) { EnvironmentCard(id: $0, probe: probe) }
+                .onReorder(perform: action)
+        }
+        let host = UIHostingController(rootView: root(nil))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        await settle(grid)
+        let original = try XCTUnwrap(probe.values["a"]?.identity)
+        let collection = grid.collectionView
+        let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
+        let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
+        func firstCell() throws -> SimplePageGridCell {
+            try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)) as? SimplePageGridCell)
+        }
+        let disabledCell = try firstCell()
+        XCTAssertTrue(disabledCell.handle.isHidden)
+        XCTAssertTrue(disabledCell.accessibilityCustomActions?.isEmpty ?? true)
+        XCTAssertEqual(press.delegate?.gestureRecognizer?(press, shouldReceive: PageGridTestTouch(point: disabledCell.center)), false)
+
+        host.rootView = root(commit)
+        await settle(grid)
+        let enabledCell = try firstCell()
+        XCTAssertFalse(enabledCell.handle.isHidden)
+        let action = try XCTUnwrap(enabledCell.accessibilityCustomActions?.first)
+        XCTAssertFalse(action.actionHandler?(action) ?? true)
+        XCTAssertEqual(grid.pages, ["a", "b"])
+        accept = true
+        XCTAssertTrue(action.actionHandler?(action) ?? false)
+        await settle(grid)
+        XCTAssertEqual(grid.pages, ["b", "a"])
+        XCTAssertEqual(proposals, [["b", "a"], ["b", "a"]])
+
+        host.rootView = root(nil)
+        await settle(grid)
+        XCTAssertTrue(try firstCell().handle.isHidden)
+        XCTAssertTrue(try firstCell().accessibilityCustomActions?.isEmpty ?? true)
+        XCTAssertFalse(action.actionHandler?(action) ?? true)
+        XCTAssertEqual(proposals.count, 2)
+        XCTAssertEqual(probe.values["a"]?.identity, original)
+        XCTAssertTrue(descendants(host.view).contains { $0 === grid })
+    }
+
+    func testSwiftUIBindingReordersRejectsStaleDataAndAllowsOverride() async throws {
+        var pages = ["a", "b"]
+        let binding = Binding(get: { pages }, set: { pages = $0 })
+        func root() -> SimplePageGrid<String, Text> {
+            SimplePageGrid(binding) { Text($0) }
+        }
+        let host = UIHostingController(rootView: root())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        await settle(grid)
+        func firstMove() throws -> UIAccessibilityCustomAction {
+            let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+            return try XCTUnwrap(cell.accessibilityCustomActions?.first)
+        }
+        let staleAction = try firstMove()
+        pages = ["a", "b", "c"]
+        XCTAssertFalse(staleAction.actionHandler?(staleAction) ?? true)
+        XCTAssertEqual(pages, ["a", "b", "c"])
+
+        host.rootView = root()
+        await settle(grid)
+        let action = try firstMove()
+        XCTAssertTrue(action.actionHandler?(action) ?? false)
+        XCTAssertEqual(pages, ["b", "a", "c"])
+        XCTAssertEqual(grid.pages, pages)
+
+        host.rootView = root().onReorder(perform: nil)
+        await settle(grid)
+        XCTAssertFalse(grid.configuration.allowsReordering)
+        XCTAssertFalse(action.actionHandler?(action) ?? true)
+
+        var proposedOrder: [String]?
+        host.rootView = root().onReorder { _, proposed in proposedOrder = proposed; return false }
+        await settle(grid)
+        let overrideAction = try firstMove()
+        XCTAssertFalse(overrideAction.actionHandler?(overrideAction) ?? true)
+        XCTAssertEqual(proposedOrder, ["a", "b", "c"])
+        XCTAssertEqual(pages, ["b", "a", "c"])
+    }
+
+    func testSwiftUIModifiersRespectDisabledStateAndPerPageMoveVeto() async throws {
+        var selections: [String] = []
+        var commits = 0
+        func root(disabled: Bool, revision: String) -> some View {
+            SimplePageGrid(["a", "b"]) { id in
+                Button(id) { selections.append("button-\(id)") }
+            }
+                .onReorder { _, _ in commits += 1; return true }
+                .onSelect { selections.append($0) }
+                .pageAccessibilityLabel { "Page \($0)" }
+                .pageAccessibilityIdentifier { "page-\($0)" }
+                .pageReorderDisabled { $0 == "b" }
+                .pageGridRevision(revision)
+                .disabled(disabled)
+                .environment(\.layoutDirection, .rightToLeft)
+        }
+        let host = UIHostingController(rootView: root(disabled: false, revision: "first"))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        await settle(grid)
+        let firstPath = IndexPath(item: 0, section: 0)
+        let secondPath = IndexPath(item: 1, section: 0)
+        let first = try XCTUnwrap(grid.collectionView.cellForItem(at: firstPath) as? SimplePageGridCell)
+        let second = try XCTUnwrap(grid.collectionView.cellForItem(at: secondPath) as? SimplePageGridCell)
+        XCTAssertEqual(grid.effectiveUserInterfaceLayoutDirection, .rightToLeft)
+        XCTAssertGreaterThan(first.frame.minX, second.frame.minX)
+        XCTAssertTrue(first.isAccessibilityElement)
+        XCTAssertEqual(first.accessibilityLabel, "Page a")
+        XCTAssertEqual(first.accessibilityIdentifier, "page-a")
+        XCTAssertFalse(first.handle.isHidden)
+        XCTAssertTrue(first.contentView.hitTest(first.handle.center, with: nil) === first.handle,
+                      "The drag handle must receive touches ahead of embedded SwiftUI controls")
+        XCTAssertTrue(second.handle.isHidden)
+        XCTAssertTrue(second.accessibilityCustomActions?.isEmpty ?? true)
+        grid.collectionView.delegate?.collectionView?(grid.collectionView, didSelectItemAt: firstPath)
+        XCTAssertEqual(selections, ["a"])
+
+        // Disabling while a native drag is active must also reject its pending commit.
+        let collection = grid.collectionView
+        let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
+        let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
+        let point = collection.convert(first.handle.center, from: first.contentView)
+        XCTAssertEqual(press.delegate?.gestureRecognizer?(press, shouldReceive: PageGridTestTouch(point: point)), true)
+        let drag = PageGridTestPress()
+        drag.point = point; drag.phase = .began
+        receiver.handleMove(drag)
+        drag.point.x += second.center.x - first.center.x; drag.phase = .changed
+        receiver.handleMove(drag)
+        host.rootView = root(disabled: true, revision: "first")
+        await settle(grid)
+        drag.phase = .ended
+        receiver.handleMove(drag)
+        await settle(grid)
+        XCTAssertEqual(commits, 0)
+        XCTAssertEqual(grid.pages, ["a", "b"])
+        XCTAssertFalse(grid.collectionView.allowsSelection)
+        XCTAssertFalse(grid.configuration.allowsReordering)
+        grid.collectionView.delegate?.collectionView?(grid.collectionView, didSelectItemAt: firstPath)
+        XCTAssertEqual(selections, ["a"])
+        let disabledCell = try XCTUnwrap(grid.collectionView.cellForItem(at: firstPath))
+        XCTAssertTrue(disabledCell.accessibilityTraits.contains(.notEnabled))
     }
 
     func testCardBuilderObservesCapturedStateWithoutChangingIDs() async throws {
@@ -280,7 +452,7 @@ import UIKit
 
     func testCardInternalStateResizesItsRowAndContentSize() async throws {
         let driver = CardHeightDriver()
-        let host = UIHostingController(rootView: SimplePageGrid(["a", "b", "c", "d"], onReorder: { _, _ in true }) { id in
+        let host = UIHostingController(rootView: SimplePageGrid(["a", "b", "c", "d"]) { id in
             ResizingCard(id: id, driver: driver)
         })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
@@ -318,10 +490,10 @@ import UIKit
     }
 
     func testTallSwiftUICardCanScrollThroughHorizontalFold() async throws {
-        let host = UIHostingController(rootView: SimplePageGrid(["a"], onReorder: { _, _ in true }, reservedRegions: { view in
-            [CGRect(x: 0, y: 280, width: view.bounds.width, height: 40)]
-        }) { _ in
+        let host = UIHostingController(rootView: SimplePageGrid(["a"]) { _ in
             Color.blue.frame(height: 1000)
+        }.pageGridReservedRegions { view in
+            [CGRect(x: 0, y: 280, width: view.bounds.width, height: 40)]
         })
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
         window.rootViewController = host; window.isHidden = false
@@ -402,7 +574,7 @@ private struct CapturedStateGrid: View {
     @State private var marker = "first"
 
     var body: some View {
-        SimplePageGrid(["a"], onReorder: { _, _ in true }) { id in
+        SimplePageGrid(["a"]) { id in
             EnvironmentCard(id: id, probe: probe).environment(\.pageGridTestMarker, marker)
         }
         .onAppear { driver.update = { marker = $0 } }

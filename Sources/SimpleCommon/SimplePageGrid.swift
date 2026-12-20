@@ -5,54 +5,114 @@ import UIKit
 /// A SwiftUI interface to ``SimplePageGridView``. Cards inherit the complete SwiftUI
 /// environment, including app-defined values and observable models. Durable card state
 /// should live in the app's model because collection cells are reused while scrolling.
+/// Supply buttons and menus in the content builder. Array-backed grids enable moving
+/// only when an ``onReorder(perform:)`` action is supplied.
 @MainActor public struct SimplePageGrid<ID: Hashable, Card: View>: UIViewControllerRepresentable {
     private let pages: [ID]
-    private let revision: AnyHashable?
-    private let configuration: SimplePageGridConfiguration
-    private let label: (ID) -> String
-    private let identifier: (ID) -> String?
-    private let select: (ID) -> Void
-    private let reorder: ([ID], [ID]) -> Bool
-    private let menu: (ID) -> UIMenu?
-    private let reorderable: (ID) -> Bool
-    private let accessibilityActions: (ID) -> [UIAccessibilityCustomAction]
-    private let reservedRegions: ((UIView) -> [CGRect])?
+    private var revision: AnyHashable?
+    private var configuration = SimplePageGridConfiguration()
+    private var label: (ID) -> String = { String(describing: $0) }
+    private var identifier: (ID) -> String? = { _ in nil }
+    private var select: ((ID) -> Void)?
+    private var reorder: (([ID], [ID]) -> Bool)?
+    private var menu: (ID) -> UIMenu? = { _ in nil }
+    private var reorderDisabled: (ID) -> Bool = { _ in false }
+    private var accessibilityActions: (ID) -> [UIAccessibilityCustomAction] = { _ in [] }
+    private var reservedRegions: ((UIView) -> [CGRect])?
     private let card: (ID) -> Card
 
-    public init(
-        _ pages: [ID], revision: AnyHashable? = nil,
-        configuration: SimplePageGridConfiguration = .init(),
-        accessibilityLabel: @escaping (ID) -> String = { String(describing: $0) },
-        accessibilityIdentifier: @escaping (ID) -> String? = { _ in nil },
-        onSelect: @escaping (ID) -> Void = { _ in },
-        onReorder: @escaping ([ID], [ID]) -> Bool,
-        contextMenu: @escaping (ID) -> UIMenu? = { _ in nil },
-        canReorder: @escaping (ID) -> Bool = { _ in true },
-        additionalAccessibilityActions: @escaping (ID) -> [UIAccessibilityCustomAction] = { _ in [] },
-        reservedRegions: ((UIView) -> [CGRect])? = nil,
-        @ViewBuilder card: @escaping (ID) -> Card
-    ) {
-        self.pages = pages; self.revision = revision; self.configuration = configuration
-        label = accessibilityLabel; identifier = accessibilityIdentifier
-        select = onSelect; reorder = onReorder; menu = contextMenu; reorderable = canReorder
-        accessibilityActions = additionalAccessibilityActions; self.reservedRegions = reservedRegions
-        self.card = card
+    /// Creates a grid with app-owned data. Add ``onReorder(perform:)`` to enable moving.
+    public init(_ pages: [ID], @ViewBuilder content: @escaping (ID) -> Card) {
+        self.pages = pages
+        card = content
     }
 
-    /// Convenience for an app-owned array. Store-backed apps can use the callback initializer.
-    public init(
-        _ pages: Binding<[ID]>, revision: AnyHashable? = nil,
-        configuration: SimplePageGridConfiguration = .init(),
-        accessibilityLabel: @escaping (ID) -> String = { String(describing: $0) },
-        onSelect: @escaping (ID) -> Void = { _ in },
-        @ViewBuilder card: @escaping (ID) -> Card
-    ) {
-        self.init(pages.wrappedValue, revision: revision, configuration: configuration,
-                  accessibilityLabel: accessibilityLabel, onSelect: onSelect, onReorder: { initial, proposed in
+    /// Creates a grid that automatically commits accepted moves to the binding.
+    /// An explicit ``onReorder(perform:)`` replaces this behavior; passing nil disables it.
+    public init(_ pages: Binding<[ID]>, @ViewBuilder content: @escaping (ID) -> Card) {
+        self.init(pages.wrappedValue, content: content)
+        reorder = { initial, proposed in
             guard pages.wrappedValue == initial else { return false }
             pages.wrappedValue = proposed
             return true
-        }, card: card)
+        }
+    }
+
+    /// Sets the move action. Pass nil to disable handles, drag gestures, and move actions.
+    /// Validate and persist the proposed order atomically, returning true to accept it.
+    /// The arguments are the initial and proposed displayed orders, respectively.
+    public func onReorder(perform action: (([ID], [ID]) -> Bool)?) -> Self {
+        var grid = self
+        grid.reorder = action
+        return grid
+    }
+
+    /// Handles selection of an entire card and groups its accessibility content by default.
+    /// Prefer a SwiftUI Button or NavigationLink in the content builder for native controls.
+    public func onSelect(perform action: ((ID) -> Void)?) -> Self {
+        var grid = self
+        grid.select = action
+        return grid
+    }
+
+    /// Configures layout and appearance using the shared UIKit grid configuration.
+    public func pageGridConfiguration(_ configuration: SimplePageGridConfiguration) -> Self {
+        var grid = self
+        grid.configuration = configuration
+        return grid
+    }
+
+    /// Distinguishes accounts, pairings, or other scopes to reject a stale move.
+    /// This does not reset the SwiftUI identity of cards.
+    public func pageGridRevision(_ revision: AnyHashable?) -> Self {
+        var grid = self
+        grid.revision = revision
+        return grid
+    }
+
+    /// Labels the UIKit cell when using whole-card selection. For SwiftUI controls,
+    /// apply the standard accessibility modifiers to the views in the content builder.
+    public func pageAccessibilityLabel(_ label: @escaping (ID) -> String) -> Self {
+        var grid = self
+        grid.label = label
+        return grid
+    }
+
+    /// Identifies the UIKit cell. SwiftUI controls can use accessibilityIdentifier directly.
+    public func pageAccessibilityIdentifier(_ identifier: @escaping (ID) -> String?) -> Self {
+        var grid = self
+        grid.identifier = identifier
+        return grid
+    }
+
+    /// Supplies UIKit menus for interoperability. SwiftUI content can use contextMenu directly.
+    public func pageContextMenu(_ menu: @escaping (ID) -> UIMenu?) -> Self {
+        var grid = self
+        grid.menu = menu
+        return grid
+    }
+
+    /// Prevents moving particular cards. Other cards may still move around them.
+    public func pageReorderDisabled(_ isDisabled: @escaping (ID) -> Bool) -> Self {
+        var grid = self
+        grid.reorderDisabled = isDisabled
+        return grid
+    }
+
+    /// Supplies additional UIKit accessibility actions. SwiftUI content can use
+    /// accessibilityAction directly.
+    public func pageAccessibilityActions(_ actions: @escaping (ID) -> [UIAccessibilityCustomAction]) -> Self {
+        var grid = self
+        grid.accessibilityActions = actions
+        return grid
+    }
+
+    /// Supplies viewport-local exclusions for custom surfaces or previews.
+    /// Pass nil to use automatic Duo reserved-region adaptation.
+    public func pageGridReservedRegions(_ provider: ((UIView) -> [CGRect])?) -> Self {
+        var grid = self
+        grid.reservedRegions = provider
+        return grid
     }
 
     public func makeUIViewController(context: Context) -> UIViewController {
@@ -64,15 +124,26 @@ import UIKit
         controller.loadViewIfNeeded()
         let grid = controller.grid
         let environment = context.environment
+        var configuration = configuration
+        configuration.allowsReordering = configuration.allowsReordering && reorder != nil && environment.isEnabled
+        configuration.groupsCardAccessibility = configuration.groupsCardAccessibility && select != nil
+        grid.semanticContentAttribute = environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+        grid.collectionView.allowsSelection = select != nil && environment.isEnabled
         grid.configureCell = { [weak controller] cell, page in
+            if configuration.groupsCardAccessibility && !environment.isEnabled {
+                cell.accessibilityTraits.insert(.notEnabled)
+            }
             controller?.host(card, id: page, environment: environment, in: cell)
         }
         grid.pageAccessibilityLabel = label
         grid.pageAccessibilityIdentifier = identifier
-        grid.onSelect = select
-        grid.onReorder = reorder
-        grid.contextMenu = menu
-        grid.canReorder = reorderable
+        grid.onSelect = { id in if environment.isEnabled { select?(id) } }
+        grid.onReorder = { initial, proposed in
+            guard configuration.allowsReordering else { return false }
+            return reorder?(initial, proposed) ?? false
+        }
+        grid.contextMenu = { id in environment.isEnabled ? menu(id) : nil }
+        grid.canReorder = { !reorderDisabled($0) }
         grid.additionalAccessibilityActions = accessibilityActions
         grid.reservedRegionProvider = reservedRegions
         grid.apply(pages, revision: revision, configuration: configuration)

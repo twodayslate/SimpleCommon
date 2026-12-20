@@ -66,44 +66,73 @@ app knows were deleted. Availability changes must not call it.
 ## SwiftUI
 
 ```swift
-SimplePageGrid(
-    layout.launcherPages,
-    revision: activePairingID,
-    accessibilityLabel: { title(for: $0) },
-    accessibilityIdentifier: { "launch-page-\($0)" },
-    onSelect: { navigation.open($0) },
-    onReorder: { initial, proposed in
-        layout.setLauncherOrder(proposed, from: initial)
-    },
-    contextMenu: { id in
-        UIMenu(children: [SimplePageGridMenu.tabVisibility(
-            isVisible: layout.isVisible(id), canHide: layout.canHide(id)
-        ) { layout.setVisible($0, for: id) }])
+SimplePageGrid(layout.launcherPages) { id in
+    Button { navigation.open(id) } label: {
+        SimplePageCard {
+            icon(for: id) // an asset, symbol, custom icon, or live record view
+        } title: {
+            Text(title(for: id))
+        } supplement: {
+            badge(for: id)
+        }
+        .contentShape(Rectangle())
     }
-) { id in
-    SimplePageCard {
-        icon(for: id) // an asset, symbol, custom icon, or live record view
-    } title: {
-        Text(title(for: id))
-    } supplement: {
-        badge(for: id)
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("launch-page-\(id)")
+    .contextMenu {
+        Button(layout.isVisible(id) ? "Hide from Tabs" : "Show in Tabs") {
+            layout.setVisible(!layout.isVisible(id), for: id)
+        }
+        .disabled(layout.isVisible(id) && !layout.canHide(id))
     }
 }
+.onReorder { initial, proposed in
+    layout.setLauncherOrder(proposed, from: initial)
+}
+.pageGridRevision(activePairingID)
 ```
 
-The card builder accepts any SwiftUI view, including custom backgrounds, controls,
-and menus. The full parent environment is forwarded to the hosted content. Stable
+The content builder accepts any SwiftUI view, including `Button`, `NavigationLink`,
+custom backgrounds, controls, and `.contextMenu`. SwiftUI content owns its accessibility
+by default; use standard `.accessibilityLabel`, `.accessibilityIdentifier`, and
+`.accessibilityAction` modifiers on those views. The full parent environment is
+forwarded to the hosted content. Stable
 IDs retain hosted SwiftUI state during content refreshes; keep durable state in the
 app's model because offscreen collection cells are reused. Changes to a card's own
 SwiftUI state can grow or shrink its row and the grid's content size without an
-explicit apply. For cards containing individually accessible controls, set
-`groupsCardAccessibility = false`. Route taps
-through `onSelect`, or supply the card's own controls when their actions differ.
+explicit apply. `.disabled(true)` disables moving and whole-card selection as well as
+the SwiftUI controls. The layout follows the SwiftUI layout-direction environment.
 
-The callback initializer works with @State, observable models, custom Bindings, and
-store/reducer architectures. For a simple ordered array, `SimplePageGrid($ids)`
-provides a binding convenience. Metadata is read again on every apply, so a new
+Reordering is optional. An array-backed grid without `.onReorder` has no drag handles
+or accessibility move actions. Like List's `.onMove(perform:)`,
+`.onReorder(perform: nil)` disables moving. The callback receives the initial and
+proposed displayed ID arrays; validate and persist atomically, then return `true` to
+accept or `false` to restore the latest order. This works with @State, observable
+models, custom Bindings, and store/reducer architectures.
+
+For a simple ordered array, `SimplePageGrid($ids) { ... }` enables reordering and
+updates the binding automatically, rejecting a move if the binding changed in the
+meantime. An explicit `.onReorder` replaces that automatic commit; passing `nil`
+disables it. Metadata is read again on every apply, so a new
 title, icon, or badge does not require changing IDs or order.
+
+Additional grid modifiers preserve the UIKit capabilities:
+
+| Modifier | Purpose |
+| --- | --- |
+| `.pageGridConfiguration(configuration)` | Shared layout, spacing, appearance, and handle configuration. |
+| `.pageGridRevision(scopeID)` | Reject a move from a previous account/pairing without resetting card state. |
+| `.pageReorderDisabled { id in ... }` | Prevent dragging particular cards; other cards can still move around them. |
+| `.pageGridReservedRegions { view in ... }` | Custom viewport-local exclusions; `nil` restores automatic Duo adaptation. |
+| `.onSelect { id in ... }` | Optional whole-card selection, with cell accessibility grouping by default. |
+| `.pageAccessibilityLabel { id in ... }` | Accessibility label for the UIKit cell when grouping whole-card selection. |
+| `.pageAccessibilityIdentifier { id in ... }` | Accessibility identifier for the UIKit cell. |
+| `.pageAccessibilityActions { id in ... }` | Additional UIKit accessibility actions. |
+| `.pageContextMenu { id in ... }` | UIKit menu interoperability. |
+
+Apply grid-specific modifiers before general view modifiers such as `.padding`.
+For individually accessible controls alongside `.onSelect`, set
+`groupsCardAccessibility = false` in the grid configuration.
 
 ## UIKit
 
@@ -132,8 +161,9 @@ persist, and return whether the proposed order was accepted.
 
 ## Dragging, accessibility, and Duo
 
-The default 44-point trailing handle starts interactive movement immediately. The
-rest of the card remains available for taps, context menus, and embedded controls.
+When reordering is enabled, the default 44-point trailing handle starts interactive
+movement immediately. The rest of the card remains available for taps, context menus,
+and embedded controls.
 Setting `showsReorderHandle = false` uses a whole-card long press instead. Move Earlier
 and Move Later are always supplied when reordering is enabled, with labels callers
 can localize or replace through `SimplePageGridConfiguration`.
@@ -157,7 +187,7 @@ safely if the geometry changes. RTL reverses visual columns and moves the handle
 
 The geometry supports fixed/adaptive columns, custom spacing/insets, measured
 multiline card heights, and accessibility sizing. `reservedRegionProvider` (UIKit)
-or `reservedRegions` (SwiftUI) can supply custom viewport-local exclusions or
+or `.pageGridReservedRegions` (SwiftUI) can supply custom viewport-local exclusions or
 deterministic previews. Call `setNeedsLayout()` when a native provider's result changes.
 The renderer accounts for safe areas and scroll-view content insets in both layout
 directions, including when automatic inset adjustment is disabled.

@@ -332,7 +332,9 @@ public struct SimplePageGridConfiguration {
         handle.contentMode = .center
         handle.tintColor = .secondaryLabel
         handle.isAccessibilityElement = false
-        handle.isUserInteractionEnabled = false
+        // Keep touches out of embedded controls while the collection's ancestor
+        // gesture recognizer handles movement from this dedicated target.
+        handle.isUserInteractionEnabled = true
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
