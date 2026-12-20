@@ -29,8 +29,8 @@ public struct SimplePageGridGeometry: Equatable {
     public init() {}
 
     /// Computes row-major frames. A vertical division creates columns on either side;
-    /// horizontal divisions and occlusions move rows that fit below the final reserved area.
-    /// Other rows scroll continuously through the largest clear pane.
+    /// horizontal divisions and occlusions leave a moving gap when every row fits every pane.
+    /// Otherwise, all rows scroll continuously through the largest clear pane.
     /// Passing a content offset keeps horizontal exclusions attached to the viewport.
     public func frames(itemHeights: [CGFloat], viewport: CGSize, reservedRegions: [CGRect] = [],
                        contentOffset: CGPoint = .zero, isRightToLeft: Bool = false,
@@ -86,33 +86,40 @@ public struct SimplePageGridGeometry: Equatable {
         let viewportObstacles = regions.filter { !divisions.contains($0) }.sorted { $0.minY < $1.minY }
         let viewportBottom = max(finite(insets.top), bounds.height - finite(insets.bottom))
         var paneStart = finite(insets.top)
+        var firstPaneEnd = viewportBottom
         var largestPane: ClosedRange<CGFloat>?
+        var smallestPaneHeight = CGFloat.greatestFiniteMagnitude
         func considerPane(endingAt end: CGFloat) {
-            guard end > paneStart else { return }
-            if end - paneStart > (largestPane.map({ $0.upperBound - $0.lowerBound }) ?? 0) {
+            let height = max(0, end - paneStart)
+            // An edge exclusion leaves no pane on that side; rows must scroll
+            // behind it instead of following a gap attached to the viewport.
+            smallestPaneHeight = min(smallestPaneHeight, height)
+            if height > (largestPane.map({ $0.upperBound - $0.lowerBound }) ?? 0) {
                 largestPane = paneStart...end
             }
         }
         for obstacle in viewportObstacles where slots.contains(where: { $0.x < obstacle.maxX && $0.x + $0.width > obstacle.minX }) {
+            firstPaneEnd = min(firstPaneEnd, obstacle.minY)
             considerPane(endingAt: min(viewportBottom, obstacle.minY))
             paneStart = max(paneStart, obstacle.maxY + gap)
         }
         considerPane(endingAt: viewportBottom)
-        let bottomPaneHeight = max(0, viewportBottom - paneStart)
+        let tallestRow = max(finite(minimumCardHeight), itemHeights.map(finite).max() ?? 0)
+        // One pinned row also pins everything after it. Choose a stable scroll
+        // layout for the entire grid if any row cannot pass through every pane.
+        let scrollingPane = !viewportObstacles.isEmpty && tallestRow > smallestPaneHeight ? largestPane : nil
         let obstacles = viewportObstacles.map {
             $0.offsetBy(dx: contentOffset.x, dy: contentOffset.y)
         }
         var items: [CGRect] = []
         var y = finite(insets.top)
+        var packedY = y
         var bottomPadding = finite(insets.bottom)
         var index = 0
         while index < itemHeights.count {
             let row = Array(itemHeights[index..<min(index + slots.count, itemHeights.count)])
             let height = max(finite(minimumCardHeight), row.map(finite).max() ?? 0)
-            if !obstacles.isEmpty, let pane = largestPane, height > bottomPaneHeight {
-                // A moving gap is safe only if the row can settle below the last
-                // obstacle. Otherwise keep positions and scroll range stable so
-                // every part of the row can pass through the largest clear pane.
+            if let pane = scrollingPane {
                 y = max(y, pane.lowerBound)
                 bottomPadding = max(bottomPadding, bounds.height - pane.upperBound)
             } else {
@@ -126,9 +133,15 @@ public struct SimplePageGridGeometry: Equatable {
                 items.append(CGRect(x: slots[column].x, y: y, width: slots[column].width, height: height))
             }
             y += height + gap
+            packedY += height + gap
             index += row.count
         }
-        let height = items.isEmpty ? 0 : y - gap + bottomPadding
+        // When a gap switches rows, their frames can move upward. Reserve enough
+        // range to align each packed row's bottom with the first pane's end, so
+        // that transition cannot invalidate the offset needed to read the row.
+        let minimumHeight = scrollingPane == nil && !viewportObstacles.isEmpty
+            ? packedY - gap + max(bottomPadding, bounds.height - firstPaneEnd) : 0
+        let height = items.isEmpty ? 0 : max(y - gap + bottomPadding, minimumHeight)
         return (items, CGSize(width: width, height: height))
     }
 }
