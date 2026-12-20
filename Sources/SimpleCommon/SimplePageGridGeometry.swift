@@ -28,6 +28,17 @@ public struct SimplePageGridGeometry: Equatable {
 
     public init() {}
 
+    /// Compare the covered fractions of the viewport, not the region's aspect ratio.
+    /// A tall bottom occlusion still leaves space above; a wide side occlusion
+    /// spanning a short viewport still leaves columns beside it.
+    static func isVerticalRegion(_ region: CGRect, viewport: CGSize) -> Bool {
+        guard viewport.width > 0, viewport.height > 0,
+              viewport.width.isFinite, viewport.height.isFinite else { return false }
+        let visible = region.intersection(CGRect(origin: .zero, size: viewport))
+        guard !visible.isEmpty, visible.width.isFinite, visible.height.isFinite else { return false }
+        return visible.height == viewport.height || visible.height / viewport.height > visible.width / viewport.width
+    }
+
     /// Computes row-major frames. A vertical division creates columns on either side;
     /// horizontal divisions and occlusions leave a moving gap when every row fits every pane.
     /// Otherwise, all rows scroll continuously through the largest clear pane.
@@ -45,7 +56,7 @@ public struct SimplePageGridGeometry: Equatable {
             !$0.isNull && !$0.isInfinite && $0.origin.x.isFinite && $0.origin.y.isFinite &&
             $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 && $0.intersects(bounds)
         }
-        let divisions = regions.filter { $0.height > $0.width && $0.maxX > left && $0.minX < end }
+        let divisions = regions.filter { Self.isVerticalRegion($0, viewport: bounds.size) && $0.maxX > left && $0.minX < end }
             .sorted { $0.minX < $1.minX }
         var bands: [ClosedRange<CGFloat>] = []
         var cursor = left

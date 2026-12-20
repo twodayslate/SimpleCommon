@@ -143,7 +143,10 @@ regions in `layoutSubviews`, so UIKit invalidates the layout when they change. R
 frames already include recommended interaction margins. Vertical divisions produce
 columns on each side, including unequal pane widths and one column per pane at
 accessibility text sizes. Vertical regions touching an edge trim the usable column
-space. When every row fits through every clear pane, the grid leaves a viewport-following
+space. Region orientation uses the fraction of the viewport covered on each axis,
+so tall bottom occlusions in narrow windows preserve the space above them, and wide
+side occlusions in short windows preserve columns beside them.
+When every row fits through every clear pane, the grid leaves a viewport-following
 gap around horizontal divisions/occlusions and reserves enough range to bring each row
 into the first clear pane as the gap moves. Otherwise, the entire grid keeps stable
 content positions and enough scroll range to read all cards through the largest clear

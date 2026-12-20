@@ -74,6 +74,27 @@ import UIKit
         }
     }
 
+    func testTallHorizontalOcclusionKeepsNarrowGridClearWhileScrolling() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+        grid.reservedRegionProvider = { view in [CGRect(x: 0, y: 300, width: view.bounds.width, height: 400)] }
+        grid.apply((0..<12).map(String.init))
+        let window = window(for: grid, size: CGSize(width: 320, height: 1000))
+        defer { window.isHidden = true }
+        await settle(grid)
+        let fold = CGRect(x: 0, y: 300, width: grid.bounds.width, height: 400)
+        for offset: CGFloat in [0, 120, 240, 360] {
+            grid.collectionView.setContentOffset(CGPoint(x: -grid.collectionView.adjustedContentInset.left,
+                                                        y: offset - grid.collectionView.adjustedContentInset.top), animated: false)
+            await settle(grid)
+            XCTAssertFalse(grid.collectionView.visibleCells.isEmpty)
+            for cell in grid.collectionView.visibleCells {
+                let frame = grid.convert(cell.bounds, from: cell)
+                XCTAssertFalse(frame.intersects(fold), "Card \(cell.accessibilityLabel ?? "") overlaps occlusion at offset \(offset): \(frame)")
+            }
+        }
+    }
+
     func testNativeCardsRefreshWithoutIdentityChangesAndRespectFold() async throws {
         let grid = SimplePageGridView<String>()
         var title = "Original"

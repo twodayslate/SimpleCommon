@@ -425,7 +425,12 @@ public struct SimplePageGridConfiguration {
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
         guard let view = collectionView else { return false }
         if newBounds.size != view.bounds.size { heights.removeAll(); return true }
-        return regions.contains { $0.width >= $0.height }
+        let viewport = CGSize(width: max(0, view.bounds.width - viewportInsets.left - viewportInsets.right),
+                              height: max(0, view.bounds.height - viewportInsets.top - viewportInsets.bottom))
+        return regions.contains {
+            !SimplePageGridGeometry.isVerticalRegion($0.offsetBy(dx: -viewportInsets.left, dy: -viewportInsets.top),
+                                                     viewport: viewport)
+        }
     }
     override func shouldInvalidateLayout(forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
                                          withOriginalAttributes original: UICollectionViewLayoutAttributes) -> Bool {

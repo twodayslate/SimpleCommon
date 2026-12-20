@@ -165,6 +165,36 @@ final class SimplePageGridGeometryTests: XCTestCase {
         XCTAssertEqual(result.contentSize, CGSize(width: 600, height: 0))
     }
 
+    func testPartialOcclusionsKeepClearSpaceAcrossViewportShapes() {
+        let geometry = SimplePageGridGeometry()
+        for width: CGFloat in [320, 414] {
+            let viewport = CGSize(width: width, height: 800)
+            let regions = [CGRect(x: 0, y: 400, width: width, height: 400),
+                           CGRect(x: -10, y: -10, width: width + 20, height: 410),
+                           CGRect(x: -10, y: 200, width: width + 20, height: 400)]
+            for region in regions {
+                for rtl in [false, true] {
+                    let result = geometry.frames(itemHeights: [108, 108, 108, 108], viewport: viewport,
+                                                 reservedRegions: [region], isRightToLeft: rtl)
+                    XCTAssertEqual(result.items.count, 4, "Missing cards for \(viewport), region=\(region)")
+                    XCTAssertTrue(result.items.allSatisfy {
+                        CGRect(origin: .zero, size: viewport).contains($0) && !$0.intersects(region)
+                    })
+                }
+            }
+        }
+        let viewport = CGSize(width: 800, height: 300)
+        for region in [CGRect(x: 0, y: 0, width: 400, height: 300),
+                       CGRect(x: 400, y: -10, width: 400, height: 320)] {
+            let result = geometry.frames(itemHeights: [108, 108, 108, 108], viewport: viewport,
+                                         reservedRegions: [region])
+            XCTAssertEqual(result.items.count, 4)
+            XCTAssertTrue(result.items.allSatisfy {
+                CGRect(origin: .zero, size: viewport).contains($0) && !$0.intersects(region)
+            })
+        }
+    }
+
     func testLargeTextRowsGrowAndOrdinaryGridCollapsesToOneColumn() {
         let result = SimplePageGridGeometry().frames(itemHeights: [240, 108, 160], viewport: CGSize(width: 400, height: 800),
                                                      accessibilitySize: true)
