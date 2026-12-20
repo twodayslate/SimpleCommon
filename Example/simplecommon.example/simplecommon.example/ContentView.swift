@@ -40,9 +40,9 @@ private let demoPageSymbols = [
 
 private struct PagesDemoView: View {
     @State private var layout = SimplePageLayout(
-        order: ["calendar", "notes", "items", "stopwatch", "documents", "calculator", "pages", "settings"],
-        visible: ["calendar", "notes", "items", "stopwatch", "pages"],
-        launcherPages: ["calendar", "notes", "items", "stopwatch", "documents", "calculator"],
+        tabOrder: ["calendar", "notes", "items", "stopwatch", "documents", "calculator", "pages", "settings"],
+        visibleTabs: ["calendar", "notes", "items", "stopwatch", "pages"],
+        gridPages: ["calendar", "notes", "items", "stopwatch", "documents", "calculator"],
         navigationPages: ["pages", "settings"]
     )
     @State private var selected: String?
@@ -50,7 +50,7 @@ private struct PagesDemoView: View {
     @State private var count = 3
 
     var body: some View {
-        SimplePageGrid(layout.launcherPages) { page in
+        SimplePageGrid(layout: $layout) { page in
             SimplePageGridButton(action: { selected = page }) {
                 Image(systemName: demoPageSymbols[page] ?? "square")
             } title: {
@@ -62,17 +62,9 @@ private struct PagesDemoView: View {
             }
             .accessibilityIdentifier("launch-page-\(page)")
             .contextMenu {
-                Button {
-                    layout.setVisible(!layout.isVisible(page), for: page)
-                } label: {
-                    Label(layout.isVisible(page) ? "Hide from Tabs" : "Show in Tabs",
-                          systemImage: layout.isVisible(page) ? "pin.slash" : "pin")
-                }
-                .disabled(layout.isVisible(page) && !layout.canHide(page))
+                SimplePageTabVisibilityButton(page, layout: $layout)
+                SimplePageGridVisibilityButton(page, layout: $layout)
             }
-        }
-        .onReorder { initial, proposed in
-            layout.setLauncherOrder(proposed, from: initial)
         }
         .navigationTitle("Pages")
         .toolbar {
@@ -88,7 +80,14 @@ private struct PagesDemoView: View {
                 List {
                     SimplePageSettingsSection(layout: $layout, tabLimit: 5) { page in
                         NavigationLink {
-                            List { SimplePageVisibilityToggle(page, layout: $layout) }
+                            List {
+                                SimplePageTabVisibilitySection(page, layout: $layout) { id in
+                                    Text(demoPageTitles[id] ?? id)
+                                }
+                                Section {
+                                    SimplePageGridVisibilityToggle(page, layout: $layout)
+                                }
+                            }
                                 .navigationTitle(demoPageTitles[page] ?? page)
                         } label: {
                             Label(demoPageTitles[page] ?? page, systemImage: demoPageSymbols[page] ?? "square.grid.2x2")

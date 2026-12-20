@@ -13,120 +13,142 @@ public enum SimplePageNavigationPolicy: String, Codable, Sendable {
 /// Use stable identities, including identities for temporarily unavailable pages. Filter
 /// only when presenting a layout; subset edits retain the unavailable pages' saved slots.
 public struct SimplePageLayout<ID: Hashable>: Equatable {
-    public private(set) var order: [ID]
-    public private(set) var hidden: Set<ID>
-    public private(set) var launcherPages: [ID]
+    public private(set) var tabOrder: [ID]
+    public private(set) var hiddenTabs: Set<ID>
+    public private(set) var gridPages: [ID]
     public let navigationPages: [ID]
     public let navigationPolicy: SimplePageNavigationPolicy
     public let fallbackNavigationPage: ID?
 
     public init(
-        order: [ID], visible: Set<ID>, launcherPages: [ID],
+        tabOrder: [ID], visibleTabs: Set<ID>, gridPages: [ID],
         navigationPages: [ID] = [], navigationPolicy: SimplePageNavigationPolicy = .preferred,
         fallbackNavigationPage: ID? = nil
     ) {
-        self.order = unique(order + navigationPages)
-        self.hidden = Set(self.order).subtracting(visible)
-        self.launcherPages = unique(launcherPages)
+        self.tabOrder = unique(tabOrder + navigationPages)
+        self.hiddenTabs = Set(self.tabOrder).subtracting(visibleTabs)
+        self.gridPages = unique(gridPages)
         self.navigationPages = unique(navigationPages)
         self.navigationPolicy = navigationPolicy
         self.fallbackNavigationPage = fallbackNavigationPage.flatMap { navigationPages.contains($0) ? $0 : nil } ?? navigationPages.first
         restoreNavigation()
     }
 
-    /// Restores saved state, adding newly introduced default pages without reviving removed tiles.
+    /// Restores saved state, adding newly introduced default pages without reviving removed grid entries.
     public init(restoring snapshot: Snapshot, defaults: Self) {
         self = defaults
-        let known = Set(snapshot.order + snapshot.launcherPages)
-        order = unique(snapshot.order + defaults.order)
-        hidden = snapshot.hidden.intersection(order)
-            .union(defaults.hidden.subtracting(snapshot.order))
-        launcherPages = unique(snapshot.launcherPages + defaults.launcherPages.filter { !known.contains($0) })
+        let known = Set(snapshot.tabOrder + snapshot.gridPages)
+        tabOrder = unique(snapshot.tabOrder + defaults.tabOrder)
+        hiddenTabs = snapshot.hiddenTabs.intersection(tabOrder)
+            .union(defaults.hiddenTabs.subtracting(snapshot.tabOrder))
+        gridPages = unique(snapshot.gridPages + defaults.gridPages.filter { !known.contains($0) })
         restoreNavigation()
     }
 
-    public var visiblePages: [ID] { order.filter(isVisible) }
-    public var hiddenPages: [ID] { order.filter { !isVisible($0) } }
-    public var navigationPage: ID? { navigationPages.first(where: isVisible) }
-    public var snapshot: Snapshot { Snapshot(order: order, hidden: hidden, launcherPages: launcherPages) }
+    public var visibleTabs: [ID] { tabOrder.filter(isTabVisible) }
+    public var navigationPage: ID? { navigationPages.first(where: isTabVisible) }
+    public var snapshot: Snapshot { Snapshot(tabOrder: tabOrder, hiddenTabs: hiddenTabs, gridPages: gridPages) }
 
-    public func isVisible(_ page: ID) -> Bool { order.contains(page) && !hidden.contains(page) }
+    public func isTabVisible(_ page: ID) -> Bool { tabOrder.contains(page) && !hiddenTabs.contains(page) }
 
-    public func canHide(_ page: ID) -> Bool {
-        !navigationPages.contains(page) || navigationPages.contains { $0 != page && isVisible($0) }
+    public func canHideTab(_ page: ID) -> Bool {
+        !navigationPages.contains(page) || navigationPages.contains { $0 != page && isTabVisible($0) }
     }
 
     /// Showing an unregistered dynamic page pins it at the beginning of the saved tab order.
-    @discardableResult public mutating func setVisible(_ visible: Bool, for page: ID) -> Bool {
+    @discardableResult public mutating func setTabVisible(_ visible: Bool, for page: ID) -> Bool {
         let previous = self
         if visible {
-            if !order.contains(page) { order.insert(page, at: 0) }
-            hidden.remove(page)
-        } else if order.contains(page), canHide(page) {
-            hidden.insert(page)
+            if !tabOrder.contains(page) { tabOrder.insert(page, at: 0) }
+            hiddenTabs.remove(page)
+        } else if tabOrder.contains(page), canHideTab(page) {
+            hiddenTabs.insert(page)
         }
         return self != previous
     }
 
-    public mutating func setOnLauncher(_ enabled: Bool, for page: ID) {
-        if enabled, !launcherPages.contains(page) { launcherPages.append(page) }
-        if !enabled { launcherPages.removeAll { $0 == page } }
+    public func isGridVisible(_ page: ID) -> Bool { gridPages.contains(page) }
+
+    /// Changes Pages grid placement independently of tab placement.
+    public mutating func setGridVisible(_ enabled: Bool, for page: ID) {
+        if enabled, !gridPages.contains(page) { gridPages.append(page) }
+        if !enabled { gridPages.removeAll { $0 == page } }
+    }
+
+    /// Writable projections preserve SwiftUI binding transactions and always edit the latest layout.
+    public subscript(tabVisibility page: ID) -> Bool {
+        get { isTabVisible(page) }
+        set { setTabVisible(newValue, for: page) }
+    }
+
+    public subscript(gridVisibility page: ID) -> Bool {
+        get { isGridVisible(page) }
+        set { setGridVisible(newValue, for: page) }
+    }
+
+    /// Retains an available tab selection, otherwise prefers an available navigation entry,
+    /// then the first available visible tab. Returns nil when no selectable tab is available.
+    /// Grid placement has no effect. This does not mutate preferences or navigation state.
+    public func resolvedSelection(_ selection: ID?, including includes: (ID) -> Bool = { _ in true }) -> ID? {
+        if let selection, isTabVisible(selection), includes(selection) { return selection }
+        return navigationPages.first { isTabVisible($0) && includes($0) }
+            ?? tabOrder.first { isTabVisible($0) && includes($0) }
     }
 
     /// A deliberate permanent removal; availability filtering should not call this method.
     public mutating func remove(_ page: ID) {
         guard !navigationPages.contains(page) else { return }
-        order.removeAll { $0 == page }
-        launcherPages.removeAll { $0 == page }
-        hidden.remove(page)
+        tabOrder.removeAll { $0 == page }
+        gridPages.removeAll { $0 == page }
+        hiddenTabs.remove(page)
     }
 
     /// Applies a sidebar's visible tabs, preserving the saved slots of unavailable pages.
     public mutating func setTabs(_ pages: [ID], availablePages: Set<ID>? = nil) {
-        let editable = order.filter { availablePages?.contains($0) ?? true }
+        let editable = tabOrder.filter { availablePages?.contains($0) ?? true }
         let selected = unique(pages).filter(Set(editable).contains)
-        hidden.subtract(editable)
-        hidden.formUnion(Set(editable).subtracting(selected))
-        order = replacingSubset(in: order, with: selected + editable.filter { !selected.contains($0) })
+        hiddenTabs.subtract(editable)
+        hiddenTabs.formUnion(Set(editable).subtracting(selected))
+        tabOrder = replacingSubset(in: tabOrder, with: selected + editable.filter { !selected.contains($0) })
         restoreNavigation()
     }
 
     /// A presentation is also a snapshot for rejecting stale settings-list reorder callbacks.
-    /// `includes` may exclude unavailable pages and hidden dynamic shortcuts.
+    /// `includes` may exclude unavailable pages and tab-hidden dynamic shortcuts.
     public func presentation(tabLimit: Int? = nil, including includes: (ID) -> Bool = { _ in true }) -> TabPresentation {
-        let pages = adjusted(order.filter(includes), limit: tabLimit)
-        let tabs = pages.filter(isVisible)
+        let pages = adjusted(tabOrder.filter(includes), limit: tabLimit)
+        let tabs = pages.filter(isTabVisible)
         let overflowStart = overflowStart(count: tabs.count, limit: tabLimit)
         return TabPresentation(pages: pages, tabs: tabs,
                                overflow: overflowStart.map { Array(tabs.dropFirst($0)) } ?? [],
-                               sourceOrder: order, sourceHidden: hidden,
+                               sourceOrder: tabOrder, sourceHidden: hiddenTabs,
                                navigationPages: navigationPages, policy: navigationPolicy, limit: tabLimit)
     }
 
     /// Moves settings rows using SwiftUI/List destination semantics. Invalid or stale moves return false.
     @discardableResult public mutating func moveTabs(from offsets: IndexSet, to destination: Int,
                                                    in presentation: TabPresentation) -> Bool {
-        guard presentation.sourceOrder == order, presentation.sourceHidden == hidden,
+        guard presentation.sourceOrder == tabOrder, presentation.sourceHidden == hiddenTabs,
               presentation.navigationPages == navigationPages, presentation.policy == navigationPolicy,
               validMove(offsets, destination, count: presentation.pages.count) else { return false }
         let displayed = presentation.pages
         let included = Set(displayed)
-        let saved = order.filter(included.contains)
+        let saved = tabOrder.filter(included.contains)
         var proposed = moving(displayed, from: offsets, to: destination)
         guard proposed != displayed else { return false }
-        guard let start = overflowStart(count: displayed.filter(isVisible).count, limit: presentation.limit),
+        guard let start = overflowStart(count: displayed.filter(isTabVisible).count, limit: presentation.limit),
               let anchor = navigationPage else {
-            order = replacingSubset(in: order, with: proposed)
+            tabOrder = replacingSubset(in: tabOrder, with: proposed)
             return true
         }
 
         let dragged = offsets.map { displayed[$0] }
         let moved = Set(dragged)
-        let proposedTabs = proposed.filter(isVisible)
+        let proposedTabs = proposed.filter(isTabVisible)
         if navigationPolicy == .anyVisible {
             // ChainOfCustody allows the other navigation entry to replace a dragged one.
             proposed = adjusted(proposed, limit: presentation.limit, moved: moved)
-        } else if proposedTabs == displayed.filter(isVisible) {
+        } else if proposedTabs == displayed.filter(isTabVisible) {
             proposed = moving(saved, from: offsets, to: destination)
         } else {
             if !proposedTabs.prefix(start).contains(anchor), moved.contains(anchor) { return false }
@@ -140,7 +162,7 @@ public struct SimplePageLayout<ID: Hashable>: Equatable {
                 let before = Set(displayed.prefix { $0 != page })
                 let after = Set(proposed.prefix { $0 != page })
                 let stored = Set(reordered.prefix { $0 != page })
-                let crossed = before.symmetricDifference(after).subtracting(hidden).subtracting([anchor])
+                let crossed = before.symmetricDifference(after).subtracting(hiddenTabs).subtracting([anchor])
                 return crossed.allSatisfy { after.contains($0) == stored.contains($0) }
             }
             if preservesCrossed && adjusted(reordered, limit: presentation.limit)[slots].elementsEqual(dragged) {
@@ -149,39 +171,39 @@ public struct SimplePageLayout<ID: Hashable>: Equatable {
                 proposed = adjusted(proposed, limit: presentation.limit, moved: moved)
             }
         }
-        let updated = replacingSubset(in: order, with: proposed)
-        guard updated != order else { return false }
-        order = updated
+        let updated = replacingSubset(in: tabOrder, with: proposed)
+        guard updated != tabOrder else { return false }
+        tabOrder = updated
         return true
     }
 
-    public func launcherPages(availablePages: Set<ID>?) -> [ID] {
-        launcherPages.filter { availablePages?.contains($0) ?? true }
+    public func gridPages(availablePages: Set<ID>?) -> [ID] {
+        gridPages.filter { availablePages?.contains($0) ?? true }
     }
 
     /// Commits a complete reorder of the displayed subset, retaining unavailable slots.
-    @discardableResult public mutating func setLauncherOrder(_ pages: [ID], from initialOrder: [ID],
+    @discardableResult public mutating func setGridOrder(_ pages: [ID], from initialOrder: [ID],
                                                            availablePages: Set<ID>? = nil) -> Bool {
-        let current = launcherPages(availablePages: availablePages)
+        let current = gridPages(availablePages: availablePages)
         guard initialOrder == current, pages.count == current.count, Set(pages) == Set(current) else { return false }
-        launcherPages = replacingSubset(in: launcherPages, with: pages)
+        gridPages = replacingSubset(in: gridPages, with: pages)
         return true
     }
 
-    public mutating func moveLauncherPage(_ page: ID, to target: ID) {
-        guard let source = launcherPages.firstIndex(of: page),
-              let destination = launcherPages.firstIndex(of: target) else { return }
-        launcherPages.remove(at: source)
-        launcherPages.insert(page, at: destination)
+    public mutating func moveGridPage(_ page: ID, to target: ID) {
+        guard let source = gridPages.firstIndex(of: page),
+              let destination = gridPages.firstIndex(of: target) else { return }
+        gridPages.remove(at: source)
+        gridPages.insert(page, at: destination)
     }
 
     private mutating func restoreNavigation() {
-        if navigationPage == nil, let fallback = fallbackNavigationPage { hidden.remove(fallback) }
+        if navigationPage == nil, let fallback = fallbackNavigationPage { hiddenTabs.remove(fallback) }
     }
 
     private func adjusted(_ pages: [ID], limit: Int?, moved: Set<ID> = []) -> [ID] {
-        guard let start = overflowStart(count: pages.filter(isVisible).count, limit: limit) else { return pages }
-        let visibleIndices = pages.indices.filter { isVisible(pages[$0]) }
+        guard let start = overflowStart(count: pages.filter(isTabVisible).count, limit: limit) else { return pages }
+        let visibleIndices = pages.indices.filter { isTabVisible(pages[$0]) }
         let direct = Array(visibleIndices.prefix(start))
         let entries = navigationPolicy == .preferred ? navigationPage.map { [$0] } ?? [] : navigationPages
         guard !direct.contains(where: { entries.contains(pages[$0]) }) else { return pages }
@@ -205,33 +227,33 @@ public struct SimplePageLayout<ID: Hashable>: Equatable {
     }
 
     public struct Snapshot: Equatable {
-        public let order: [ID]
-        public let hidden: Set<ID>
-        public let launcherPages: [ID]
+        public let tabOrder: [ID]
+        public let hiddenTabs: Set<ID>
+        public let gridPages: [ID]
 
-        public init(order: [ID], hidden: Set<ID>, launcherPages: [ID]) {
-            self.order = unique(order)
-            self.hidden = hidden.intersection(order)
-            self.launcherPages = unique(launcherPages)
+        public init(tabOrder: [ID], hiddenTabs: Set<ID>, gridPages: [ID]) {
+            self.tabOrder = unique(tabOrder)
+            self.hiddenTabs = hiddenTabs.intersection(tabOrder)
+            self.gridPages = unique(gridPages)
         }
     }
 }
 
 extension SimplePageLayout.Snapshot: Codable where ID: Codable {
-    private enum CodingKeys: String, CodingKey { case order, hidden, launcherPages }
+    private enum CodingKeys: String, CodingKey { case tabOrder = "order", hiddenTabs = "hidden", gridPages = "launcherPages" }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(order: try values.decode([ID].self, forKey: .order),
-                  hidden: try values.decode(Set<ID>.self, forKey: .hidden),
-                  launcherPages: try values.decode([ID].self, forKey: .launcherPages))
+        self.init(tabOrder: try values.decode([ID].self, forKey: .tabOrder),
+                  hiddenTabs: try values.decode(Set<ID>.self, forKey: .hiddenTabs),
+                  gridPages: try values.decode([ID].self, forKey: .gridPages))
     }
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(order, forKey: .order)
-        try values.encode(order.filter(hidden.contains), forKey: .hidden)
-        try values.encode(launcherPages, forKey: .launcherPages)
+        try values.encode(tabOrder, forKey: .tabOrder)
+        try values.encode(tabOrder.filter(hiddenTabs.contains), forKey: .hiddenTabs)
+        try values.encode(gridPages, forKey: .gridPages)
     }
 }
 
@@ -248,9 +270,9 @@ extension SimplePageLayout {
             let name = isHidden ? token.dropFirst() : token
             guard let page = pageForID(String(name)), !restored.contains(page) else { continue }
             restored.append(page)
-            if isHidden { hidden.insert(page) } else { hidden.remove(page) }
+            if isHidden { hiddenTabs.insert(page) } else { hiddenTabs.remove(page) }
         }
-        order = restored + order.filter { !restored.contains($0) }
+        tabOrder = restored + tabOrder.filter { !restored.contains($0) }
         restoreNavigation()
         var tiles: [ID] = []
         if sections.count == 2 {
@@ -259,8 +281,8 @@ extension SimplePageLayout {
                 tiles.append(page)
             }
         }
-        let fallback = missingTilesFollowTabOrder ? order.filter(Set(defaults.launcherPages).contains) : defaults.launcherPages
-        launcherPages = tiles + fallback.filter { !tiles.contains($0) }
+        let fallback = missingTilesFollowTabOrder ? tabOrder.filter(Set(defaults.gridPages).contains) : defaults.gridPages
+        gridPages = tiles + fallback.filter { !tiles.contains($0) }
     }
 
     /// Encodes the legacy format without changing IDs or preference keys.
@@ -272,8 +294,8 @@ extension SimplePageLayout {
                   !value.contains("\n") else { throw SimplePageLayoutEncodingError.invalidLegacyIdentifier }
             return value
         }
-        let tabs = try order.map { (hidden.contains($0) ? "-" : "") + (try checked($0)) }
-        return tabs.joined(separator: ",") + "|" + (try launcherPages.map(checked)).joined(separator: ",")
+        let tabs = try tabOrder.map { (hiddenTabs.contains($0) ? "-" : "") + (try checked($0)) }
+        return tabs.joined(separator: ",") + "|" + (try gridPages.map(checked)).joined(separator: ",")
     }
 }
 

@@ -10,5 +10,12 @@ import UIKit
                  image: UIImage(systemName: isVisible ? "minus" : "plus"),
                  attributes: isVisible && !canHide ? [.disabled] : []) { _ in onChange(!isVisible) }
     }
+
+    /// Pages grid placement is independent of tab placement and navigation-entry protection.
+    public static func gridVisibility(isVisible: Bool, onChange: @escaping (Bool) -> Void) -> UIAction {
+        UIAction(title: isVisible ? String(localized: "Remove from Pages Grid", bundle: .module)
+                    : String(localized: "Add to Pages Grid", bundle: .module),
+                 image: UIImage(systemName: isVisible ? "minus" : "plus")) { _ in onChange(!isVisible) }
+    }
 }
 #endif

@@ -250,9 +250,9 @@ enum TabSelection: String, CaseIterable {
 private struct PageLayout: Equatable {
     private var shared: SimplePageLayout<TabSelection>
     private static var defaults: SimplePageLayout<TabSelection> {
-        SimplePageLayout(order: TabSelection.allCases,
-                         visible: [.calculator, .soldiers, .documents, .reverseCalculator, .pages],
-                         launcherPages: TabSelection.allCases.filter { $0 != .pages && $0 != .settings },
+        SimplePageLayout(tabOrder: TabSelection.allCases,
+                         visibleTabs: [.calculator, .soldiers, .documents, .reverseCalculator, .pages],
+                         gridPages: TabSelection.allCases.filter { $0 != .pages && $0 != .settings },
                          navigationPages: [.pages, .settings])
     }
     init() { shared = Self.defaults }
@@ -262,8 +262,8 @@ private struct PageLayout: Equatable {
                                   isLauncherPage: { $0 != .pages && $0 != .settings })
     }
     var rawValue: String { (try? shared.legacyRawValue { $0.rawValue }) ?? "" }
-    var visible: Set<TabSelection> { Set(shared.visiblePages) }
-    var tiles: [TabSelection] { shared.launcherPages }
+    var visible: Set<TabSelection> { Set(shared.visibleTabs) }
+    var tiles: [TabSelection] { shared.gridPages }
     var navigationTab: TabSelection? { shared.navigationPage }
     func hasOverflow(compact: Bool) -> Bool { !shared.presentation(tabLimit: compact ? 5 : nil).overflow.isEmpty }
     func tabs(compact: Bool) -> [TabSelection] { shared.presentation(tabLimit: compact ? 5 : nil).tabs }
@@ -271,8 +271,8 @@ private struct PageLayout: Equatable {
     mutating func moveTabs(from offsets: IndexSet, to destination: Int, compact: Bool) {
         shared.moveTabs(from: offsets, to: destination, in: shared.presentation(tabLimit: compact ? 5 : nil))
     }
-    mutating func setVisible(_ value: Bool, for page: TabSelection) { shared.setVisible(value, for: page) }
-    mutating func moveTile(_ page: TabSelection, to target: TabSelection) { shared.moveLauncherPage(page, to: target) }
+    mutating func setVisible(_ value: Bool, for page: TabSelection) { shared.setTabVisible(value, for: page) }
+    mutating func moveTile(_ page: TabSelection, to target: TabSelection) { shared.moveGridPage(page, to: target) }
 }
 
 #endif

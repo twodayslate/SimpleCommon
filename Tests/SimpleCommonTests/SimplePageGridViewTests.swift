@@ -362,6 +362,41 @@ import UIKit
         XCTAssertEqual(pages, ["b", "a", "c"])
     }
 
+    func testLayoutBackedGridCommitsAvailableSubsetAndRetainsLatestTabEdits() async throws {
+        var layout = SimplePageLayout(tabOrder: ["a", "offline", "b", "pages"],
+                                      visibleTabs: ["a", "pages"], gridPages: ["a", "offline", "b"],
+                                      navigationPages: ["pages"])
+        let available: Set<String> = ["a", "b", "pages"]
+        let binding = Binding(get: { layout }, set: { layout = $0 })
+        func root() -> SimplePageGrid<String, Text> {
+            SimplePageGrid(layout: binding, availablePages: available) { Text($0) }
+        }
+        let host = UIHostingController(rootView: root())
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        await settle(grid)
+        XCTAssertEqual(grid.pages, ["a", "b"])
+        layout.setTabVisible(true, for: "b")
+        XCTAssertTrue(grid.onReorder(["a", "b"], ["b", "a"]))
+        XCTAssertEqual(layout.gridPages, ["b", "offline", "a"])
+        XCTAssertTrue(layout.isTabVisible("b"))
+        XCTAssertEqual(layout.tabOrder, ["a", "offline", "b", "pages"])
+        XCTAssertFalse(grid.onReorder(["a", "b"], ["b", "a"]))
+
+        host.rootView = root().onReorder(perform: nil)
+        await settle(grid)
+        XCTAssertFalse(grid.configuration.allowsReordering)
+        var overrideCalled = false
+        host.rootView = root().onReorder { _, _ in overrideCalled = true; return false }
+        await settle(grid)
+        XCTAssertFalse(grid.onReorder(["b", "a"], ["a", "b"]))
+        XCTAssertTrue(overrideCalled)
+        XCTAssertEqual(layout.gridPages, ["b", "offline", "a"])
+    }
+
     func testSwiftUIModifiersRespectDisabledStateAndPerPageMoveVeto() async throws {
         var selections: [String] = []
         var commits = 0

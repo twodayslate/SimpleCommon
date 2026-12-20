@@ -38,6 +38,20 @@ import UIKit
         }
     }
 
+    /// Shows the layout's available Pages grid entries and automatically commits safe reorders.
+    /// Tab placement is unchanged. Use a scope revision when switching accounts or pairings.
+    /// An explicit ``onReorder(perform:)`` replaces the automatic commit; nil disables moving.
+    public init(layout: Binding<SimplePageLayout<ID>>, availablePages: Set<ID>? = nil,
+                @ViewBuilder content: @escaping (ID) -> Card) {
+        self.init(layout.wrappedValue.gridPages(availablePages: availablePages), content: content)
+        reorder = { initial, proposed in
+            var updated = layout.wrappedValue
+            guard updated.setGridOrder(proposed, from: initial, availablePages: availablePages) else { return false }
+            layout.wrappedValue = updated
+            return true
+        }
+    }
+
     /// Sets the move action. Pass nil to disable handles, drag gestures, and move actions.
     /// Validate and persist the proposed order atomically, returning true to accept it.
     /// The arguments are the initial and proposed displayed orders, respectively.

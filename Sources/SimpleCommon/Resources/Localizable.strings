@@ -7,3 +7,9 @@
 "Hidden" = "Hidden";
 "More" = "More";
 "Show in tab bar" = "Show in tab bar";
+"Show in Pages grid" = "Show in Pages grid";
+"Not in Tab Bar" = "Not in Tab Bar";
+"Add to Pages Grid" = "Add to Pages Grid";
+"Remove from Pages Grid" = "Remove from Pages Grid";
+"Show %@ in the tab bar to hide %@." = "Show %1$@ in the tab bar to hide %2$@.";
+"Keep at least one navigation page in the tab bar." = "Keep at least one navigation page in the tab bar.";

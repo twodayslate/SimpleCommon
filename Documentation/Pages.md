@@ -8,8 +8,9 @@ Apps keep ownership of navigation, persistence, cloud synchronization, and their
 ## Availability
 
 - `SimplePageLayout`, its snapshot, and `SimplePageGridGeometry`: every package platform.
-- `SimplePageCard` and `SimplePageGridButton`: every package platform with SwiftUI.
-- `SimplePageGridView`, `SimplePageGrid`, UIKit card content, menus, and settings controls:
+- `SimplePageCard`, `SimplePageGridButton`, placement toggles/buttons, and
+  `SimplePageTabVisibilitySection`: every package platform with SwiftUI.
+- `SimplePageGridView`, `SimplePageGrid`, UIKit card content/menus, and `SimplePageSettingsSection`:
   iOS 15 and Mac Catalyst 15 or later. No package deployment target is raised.
 - Automatic Duo reserved-region adaptation: build with an iOS 27.1+ SDK and Swift
   6.4 or later, running iOS 27.1 or later. Older compilers use the ordinary adaptive layout.
@@ -25,20 +26,24 @@ item shortcuts do not require `CaseIterable`.
 
 ```swift
 var layout = SimplePageLayout<String>(
-    order: ["items", "calendar", "notes", "pages", "settings"],
-    visible: ["items", "calendar", "pages"],
-    launcherPages: ["items", "calendar", "notes"],
+    tabOrder: ["items", "calendar", "notes", "pages", "settings"],
+    visibleTabs: ["items", "calendar", "pages"],
+    gridPages: ["items", "calendar", "notes"],
     navigationPages: ["pages", "settings"]
 )
 
-layout.setVisible(true, for: "item:\(itemID)") // pin at the beginning
-layout.setOnLauncher(true, for: "item:\(itemID)")
+layout.setTabVisible(true, for: "item:\(itemID)") // pin at the beginning
+layout.setGridVisible(true, for: "item:\(itemID)")
 let presentation = layout.presentation(tabLimit: 5)
 // presentation.pages includes settings rows for hidden pages.
 // presentation.tabs supplies the tab bar; presentation.overflow supplies More labels.
 ```
 
-Hidden tabs retain their position. Tab order and launcher order are independent. The
+Tab placement and Pages grid placement are independent. A page can be in either,
+both, or neither. `isTabVisible` / `setTabVisible` affect tab navigation (including
+native More); `isGridVisible` / `setGridVisible` affect the Pages grid. Neither setting
+determines whether the page exists or can be opened. Apps supply availability separately.
+Hidden tabs retain their position. Tab order and grid order are independent. The
 presentation reserves the last slot for More only after capacity is exceeded and
 keeps a navigation entry directly accessible, without saving a device-specific swap.
 Use `tabLimit: nil` for unrestricted layouts. `.preferred` keeps the first visible
@@ -51,12 +56,12 @@ presentation and the displayed launcher IDs:
 
 ```swift
 let available: Set<String> = builtInIDs.union(loadedItemIDs)
-let tiles = layout.launcherPages(availablePages: available)
+let tiles = layout.gridPages(availablePages: available)
 let rows = layout.presentation(tabLimit: 5) { id in
-    available.contains(id) && (builtInIDs.contains(id) || layout.isVisible(id))
+    available.contains(id) && (builtInIDs.contains(id) || layout.isTabVisible(id))
 }
 layout.moveTabs(from: offsets, to: destination, in: rows)
-layout.setLauncherOrder(proposed, from: initial, availablePages: available)
+layout.setGridOrder(proposed, from: initial, availablePages: available)
 ```
 
 Both edits retain unavailable IDs in their original slots and reject stale source
@@ -67,7 +72,7 @@ app knows were deleted. Availability changes must not call it.
 ## SwiftUI
 
 ```swift
-SimplePageGrid(layout.launcherPages) { id in
+SimplePageGrid(layout: $layout, availablePages: available) { id in
     SimplePageGridButton(action: { navigation.open(id) }) {
         icon(for: id) // an asset, symbol, custom icon, or live record view
     } title: {
@@ -77,14 +82,9 @@ SimplePageGrid(layout.launcherPages) { id in
     }
     .accessibilityIdentifier("launch-page-\(id)")
     .contextMenu {
-        Button(layout.isVisible(id) ? "Hide from Tabs" : "Show in Tabs") {
-            layout.setVisible(!layout.isVisible(id), for: id)
-        }
-        .disabled(layout.isVisible(id) && !layout.canHide(id))
+        SimplePageTabVisibilityButton(id, layout: $layout)
+        SimplePageGridVisibilityButton(id, layout: $layout)
     }
-}
-.onReorder { initial, proposed in
-    layout.setLauncherOrder(proposed, from: initial)
 }
 .pageGridRevision(activePairingID)
 ```
@@ -139,6 +139,12 @@ or accessibility move actions. Like List's `.onMove(perform:)`,
 proposed displayed ID arrays; validate and persist atomically, then return `true` to
 accept or `false` to restore the latest order. This works with @State, observable
 models, custom Bindings, and store/reducer architectures.
+
+`SimplePageGrid(layout: $layout, availablePages: available) { ... }` shows the
+available grid entries and automatically commits valid reorders to the latest layout.
+It preserves unavailable entries and concurrent tab-placement edits. An explicit
+`.onReorder` replaces the automatic commit; `nil` disables it. Store/reducer apps can
+use the array initializer plus `.onReorder` to dispatch an atomic, scope-specific edit.
 
 For a simple ordered array, `SimplePageGrid($ids) { ... }` enables reordering and
 updates the binding automatically, rejecting a move if the binding changed in the
@@ -229,14 +235,96 @@ same IDs can appear in different scopes.
 
 ## Settings
 
-`SimplePageSettingsSection` takes a layout Binding, optional capacity/availability
+Each app owns a `SimplePageLayout<PageID>` and passes its binding to shared controls.
+Grid membership and tab membership have separate controls and bindings:
+
+```swift
+SimplePageTabVisibilitySection(page, layout: $layout) { id in
+    Text(title(for: id))
+}
+Section {
+    SimplePageGridVisibilityToggle(page, layout: $layout)
+}
+```
+
+The tab section supplies the protected-navigation explanation using app-provided
+`Text` titles. For Pages/Settings, it can explain “Show Settings in the tab bar to hide
+Pages.” With multiple alternatives it uses a generic navigation explanation. It never
+changes grid placement. For custom sections use `SimplePageTabVisibilityToggle` alone.
+Grid controls have no last-navigation-entry restriction.
+
+Ordinary SwiftUI controls can use key-path-backed projections, which preserve binding
+transactions and read the latest layout instead of retaining an old copy:
+
+```swift
+Toggle("Show in tab bar", isOn: $layout.tabVisibility(for: page))
+    .disabled(layout.isTabVisible(page) && !layout.canHideTab(page))
+Toggle("Show in Pages grid", isOn: $layout.gridVisibility(for: page))
+// Equivalent: $layout[tabVisibility: page] and $layout[gridVisibility: page].
+```
+
+`SimplePageTabVisibilityButton` and `SimplePageGridVisibilityButton` provide matching
+SwiftUI Menu/contextMenu actions. UIKit has `SimplePageGridMenu.tabVisibility` and
+`.gridVisibility`. Each action edits only its own placement.
+
+`SimplePageSettingsSection` takes a layout binding, optional capacity/availability
 filter, and caller-supplied rows (including NavigationLinks). It provides edit mode,
-Hidden/More indicators, and stale-reorder restoration. Its footer builder receives
-the current presentation and editing state, allowing each app's capacity explanation.
-For account/pairing-specific settings, attach `.id(scopeID)` to the section to cancel
-an in-progress List interaction when switching scopes.
-`SimplePageVisibilityToggle` can be placed beside any page-specific settings; the
-app supplies explanatory footers and accessibility identifiers.
+Not in Tab Bar/More indicators, and stale-reorder restoration. Its footer builder
+receives the presentation and editing state for app-specific capacity explanations.
+Use `.pageSettingsEditButtonHidden()` when the surrounding screen owns editing and
+`.pageSettingsFilter { id, editing in ... }` to show dynamic shortcut rows only while
+editing. That filter is combined with the initializer's availability filter.
+
+Store/reducer apps can pass a layout value and dispatch edits through `.onMove`:
+
+```swift
+SimplePageSettingsSection(layout: layout, including: available.contains) { id in
+    settingsLink(for: id)
+}
+.onMove { offsets, destination, presentation in
+    preferences.moveTabs(from: offsets, to: destination, in: presentation, scope: scope)
+}
+```
+
+The app's `moveTabs` operation must validate `presentation` with the latest layout's
+`moveTabs(from:to:in:)`, persist atomically, and return whether the edit was accepted.
+The value initializer is read-only until `.onMove` is supplied. `.onMove(perform: nil)`
+disables moving and the section's Edit button. For account/pairing-specific settings,
+attach `.id(scopeID)` to cancel an in-progress List interaction when switching scopes.
+
+Toggle and menu controls also accept current Boolean state plus `onChange`, allowing
+reducers to own mutations without replacing an entire layout:
+
+```swift
+SimplePageTabVisibilityToggle(
+    isOn: layout.isTabVisible(page), canHide: layout.canHideTab(page)
+) { value in
+    preferences.setTabVisible(value, for: page, scope: scope)
+}
+SimplePageGridVisibilityToggle(isOn: layout.isGridVisible(page)) { value in
+    preferences.setGridVisible(value, for: page, scope: scope)
+}
+```
+
+`SimplePageTabVisibilitySection` also accepts a layout value, `onChange`, and a title
+builder. The app supplies updated state after each action and enforces layout rules
+in its reducer. Standard modifiers supply app-specific accessibility identifiers.
+
+## Selection and availability
+
+`layout.resolvedSelection(selected, including: available.contains)` keeps an available
+visible tab selected. Otherwise it chooses an available visible navigation entry,
+then the first available visible tab, returning `nil` if none exists. Grid membership
+has no effect, and this helper never rewrites saved preferences.
+
+Use it when restoring a selected tab and after tab placement or availability changes:
+
+```swift
+selectedTab = layout.resolvedSelection(selectedTab, including: available.contains)
+```
+
+The app owns TabView/NavigationStack state, sheets, pushed destinations, and the action
+for opening a page that is absent from tab navigation. A grid-only page remains openable.
 
 ## Persistence and migration
 
@@ -245,6 +333,10 @@ For new storage, encode `layout.snapshot` with JSONEncoder, and restore with
 UI and navigation policy. Restoring preserves unknown/unavailable IDs, intentional
 tile removals, and visibility, while incorporating newly introduced default pages.
 String IDs are useful when older app versions must retain newer IDs.
+The snapshot keeps its existing `order`, `hidden`, and `launcherPages` JSON keys.
+The old `order`/`visible`/`launcherPages` initializer and ambiguous visibility APIs remain
+available as deprecated forwarding aliases, including `SimplePageVisibilityToggle`
+(which has always controlled tab placement). New code should use the explicit names.
 
 All three existing apps use `-hidden,visible|tile,order`. Keep their existing keys
 and IDs with the legacy adapter:
@@ -315,6 +407,11 @@ also cover native handle movement across panes, scope changes during a drag, Voi
 reordering, inherited environments, captured SwiftUI state, and content refreshes.
 Regression coverage also checks live row growth/shrinkage, edge exclusions, and
 moving either navigation entry into More with `.anyVisible`.
+Placement regressions cover all four grid/tab combinations, protected navigation
+entries, projected binding transactions and concurrent edits, selection fallback
+with unavailable pages, existing snapshot keys, filtered settings callbacks, and
+layout-backed grid reorder commits. The example's independent switches, protected
+tab explanation, and separate menu actions were also verified in the simulator.
 Safe-area changes are checked in both layout directions and with explicit content
 insets; oversized cards are checked for reachable content around horizontal regions.
 Catalyst's hostless package runner skips window-based renderer tests; those need an
