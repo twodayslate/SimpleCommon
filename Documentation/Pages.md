@@ -143,8 +143,9 @@ regions in `layoutSubviews`, so UIKit invalidates the layout when they change. R
 frames already include recommended interaction margins. Vertical divisions produce
 columns on each side, including unequal pane widths and one column per pane at
 accessibility text sizes. Vertical regions touching an edge trim the usable column
-space. Horizontal divisions/occlusions leave a gap before any
-intersecting row; the gap follows the viewport during scrolling. One logical ID
+space. Rows that fit in a clear pane leave a viewport-following gap around horizontal
+divisions/occlusions. Taller rows keep stable content positions and enough scroll
+range to read the entire card through the largest clear pane. One logical ID
 order spans the entire grid, allowing movement between panes. Relayout preserves
 the first visible card's vertical position when possible; an active drag is canceled
 safely if the geometry changes. RTL reverses visual columns and moves the handle.
@@ -153,6 +154,8 @@ The geometry supports fixed/adaptive columns, custom spacing/insets, measured
 multiline card heights, and accessibility sizing. `reservedRegionProvider` (UIKit)
 or `reservedRegions` (SwiftUI) can supply custom viewport-local exclusions or
 deterministic previews. Call `setNeedsLayout()` when a native provider's result changes.
+The renderer accounts for safe areas and scroll-view content insets in both layout
+directions, including when automatic inset adjustment is disabled.
 
 Content updates arriving during a drag are deferred until its transaction completes.
 If the displayed IDs or scope revision changed, the old drag is rejected and the
@@ -247,6 +250,8 @@ also cover native handle movement across panes, scope changes during a drag, Voi
 reordering, inherited environments, captured SwiftUI state, and content refreshes.
 Regression coverage also checks live row growth/shrinkage, edge exclusions, and
 moving either navigation entry into More with `.anyVisible`.
+Safe-area changes are checked in both layout directions and with explicit content
+insets; oversized cards are checked for reachable content around horizontal regions.
 Catalyst's hostless package runner skips window-based renderer tests; those need an
 app test host. The example was also checked in the Duo simulator with active vertical
 and horizontal folds, unfolding, cross-pane dragging, and a live custom card update.

@@ -27,6 +27,41 @@ final class SimplePageGridGeometryTests: XCTestCase {
         }
     }
 
+    func testEveryPartOfTallCardsCanScrollIntoAClearPane() {
+        let viewport = CGSize(width: 800, height: 700)
+        let middle = CGRect(x: 0, y: 280, width: 800, height: 40)
+        let low = CGRect(x: 0, y: 500, width: 800, height: 40)
+        let top = CGRect(x: 0, y: 0, width: 800, height: 100)
+        let bottom = CGRect(x: 0, y: 600, width: 800, height: 100)
+        let geometry = SimplePageGridGeometry()
+        for regions in [[middle], [low], [top], [bottom], [top, middle, bottom]] {
+            for height: CGFloat in [500, 1000] {
+                for prefix in [false, true] {
+                    let heights: [CGFloat] = prefix ? [108, 108, height, 108, 108, 108] : [height]
+                    let cardIndex = prefix ? 2 : 0
+                    let initial = geometry.frames(itemHeights: heights, viewport: viewport, reservedRegions: regions)
+                    let maximumOffset = max(0, initial.contentSize.height - viewport.height)
+                    let samples = Set(Array(stride(from: CGFloat.zero, to: height, by: 25)) + [height - 1])
+                    var reached: Set<CGFloat> = []
+                    for offset in Array(stride(from: CGFloat.zero, through: maximumOffset, by: 2)) + [maximumOffset] {
+                        let result = geometry.frames(itemHeights: heights, viewport: viewport, reservedRegions: regions,
+                                                     contentOffset: CGPoint(x: 0, y: offset))
+                        guard offset <= max(0, result.contentSize.height - viewport.height) else { continue }
+                        let card = result.items[cardIndex]
+                        for sample in samples {
+                            let point = CGPoint(x: card.midX, y: card.minY + sample - offset)
+                            if CGRect(origin: .zero, size: viewport).contains(point), !regions.contains(where: { $0.contains(point) }) {
+                                reached.insert(sample)
+                            }
+                        }
+                    }
+                    XCTAssertTrue(samples.subtracting(reached).isEmpty,
+                                  "Unreachable content in \(height)-point card, prefix=\(prefix), regions=\(regions): \(samples.subtracting(reached).sorted())")
+                }
+            }
+        }
+    }
+
     func testVerticalEdgeExclusionsLeaveVisibleColumnsWhileScrolling() {
         let viewport = CGSize(width: 600, height: 700)
         let left = CGRect(x: -10, y: 0, width: 40, height: 700)

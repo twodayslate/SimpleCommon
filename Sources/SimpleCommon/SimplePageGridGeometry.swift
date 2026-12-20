@@ -29,7 +29,8 @@ public struct SimplePageGridGeometry: Equatable {
     public init() {}
 
     /// Computes row-major frames. A vertical division creates columns on either side;
-    /// horizontal divisions and occlusions move intersecting rows below the reserved area.
+    /// horizontal divisions and occlusions move rows that fit below the reserved area.
+    /// Oversized rows scroll continuously through the largest clear pane.
     /// Passing a content offset keeps horizontal exclusions attached to the viewport.
     public func frames(itemHeights: [CGFloat], viewport: CGSize, reservedRegions: [CGRect] = [],
                        contentOffset: CGPoint = .zero, isRightToLeft: Bool = false,
@@ -82,18 +83,41 @@ public struct SimplePageGridGeometry: Equatable {
             }
         }
         if isRightToLeft { slots.reverse() }
-        let obstacles = regions.filter { !divisions.contains($0) }.map {
+        let viewportObstacles = regions.filter { !divisions.contains($0) }.sorted { $0.minY < $1.minY }
+        let viewportBottom = max(finite(insets.top), bounds.height - finite(insets.bottom))
+        var paneStart = finite(insets.top)
+        var largestPane: ClosedRange<CGFloat>?
+        func considerPane(endingAt end: CGFloat) {
+            guard end > paneStart else { return }
+            if end - paneStart > (largestPane.map({ $0.upperBound - $0.lowerBound }) ?? 0) {
+                largestPane = paneStart...end
+            }
+        }
+        for obstacle in viewportObstacles where slots.contains(where: { $0.x < obstacle.maxX && $0.x + $0.width > obstacle.minX }) {
+            considerPane(endingAt: min(viewportBottom, obstacle.minY))
+            paneStart = max(paneStart, obstacle.maxY + gap)
+        }
+        considerPane(endingAt: viewportBottom)
+        let obstacles = viewportObstacles.map {
             $0.offsetBy(dx: contentOffset.x, dy: contentOffset.y)
-        }.sorted { $0.minY < $1.minY }
+        }
         var items: [CGRect] = []
         var y = finite(insets.top)
+        var bottomPadding = finite(insets.bottom)
         var index = 0
         while index < itemHeights.count {
             let row = Array(itemHeights[index..<min(index + slots.count, itemHeights.count)])
             let height = max(finite(minimumCardHeight), row.map(finite).max() ?? 0)
-            for obstacle in obstacles {
-                if slots.contains(where: { CGRect(x: $0.x, y: y, width: $0.width, height: height).intersects(obstacle) }) {
-                    y = obstacle.maxY + gap
+            if !obstacles.isEmpty, let pane = largestPane, height > pane.upperBound - pane.lowerBound {
+                // Moving an oversized row with the viewport would pin it beside
+                // the fold. Keep its position fixed and let all of it scroll into view.
+                y = max(y, pane.lowerBound)
+                bottomPadding = max(bottomPadding, bounds.height - pane.upperBound)
+            } else {
+                for obstacle in obstacles {
+                    if slots.contains(where: { CGRect(x: $0.x, y: y, width: $0.width, height: height).intersects(obstacle) }) {
+                        y = obstacle.maxY + gap
+                    }
                 }
             }
             for column in row.indices {
@@ -102,7 +126,7 @@ public struct SimplePageGridGeometry: Equatable {
             y += height + gap
             index += row.count
         }
-        let height = items.isEmpty ? 0 : y - gap + finite(insets.bottom)
+        let height = items.isEmpty ? 0 : y - gap + bottomPadding
         return (items, CGSize(width: width, height: height))
     }
 }

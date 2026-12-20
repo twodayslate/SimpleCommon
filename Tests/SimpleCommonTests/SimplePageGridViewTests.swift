@@ -29,6 +29,51 @@ import UIKit
         }
     }
 
+    func testHorizontalSafeAreasUpdateInBothLayoutDirections() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+        grid.apply(["a", "b", "c", "d"])
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        let controller = try XCTUnwrap(window.rootViewController)
+        for direction in [UISemanticContentAttribute.forceLeftToRight, .forceRightToLeft] {
+            grid.semanticContentAttribute = direction
+            for (left, right): (CGFloat, CGFloat) in [(40, 20), (12, 48), (0, 0)] {
+                controller.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: left, bottom: 0, right: right)
+                await settle(grid)
+                let frames = try (0...1).map { item -> CGRect in
+                    let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: item, section: 0)))
+                    return grid.convert(cell.bounds, from: cell)
+                }
+                XCTAssertEqual(try XCTUnwrap(frames.map(\.minX).min()), grid.safeAreaInsets.left + 16, accuracy: 0.5)
+                XCTAssertEqual(try XCTUnwrap(frames.map(\.maxX).max()), grid.bounds.width - grid.safeAreaInsets.right - 16, accuracy: 0.5)
+            }
+        }
+    }
+
+    func testSafeAreasAndExplicitContentInsetsAreAppliedOnce() async throws {
+        for behavior in [UIScrollView.ContentInsetAdjustmentBehavior.automatic, .always, .never] {
+            let grid = SimplePageGridView<String>()
+            grid.collectionView.contentInsetAdjustmentBehavior = behavior
+            let insets = UIEdgeInsets(top: 8, left: 12, bottom: 10, right: 18)
+            grid.collectionView.contentInset = insets
+            grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+            grid.apply(["a", "b"])
+            let window = window(for: grid)
+            defer { window.isHidden = true }
+            let controller = try XCTUnwrap(window.rootViewController)
+            controller.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 40, bottom: 0, right: 20)
+            await settle(grid)
+            let frames = try (0...1).map { item -> CGRect in
+                let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: item, section: 0)))
+                return grid.convert(cell.bounds, from: cell)
+            }
+            XCTAssertEqual(try XCTUnwrap(frames.map(\.minX).min()), grid.safeAreaInsets.left + insets.left + 16, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(frames.map(\.maxX).max()), grid.bounds.width - grid.safeAreaInsets.right - insets.right - 16, accuracy: 0.5)
+            XCTAssertEqual(frames[0].minY, grid.safeAreaInsets.top + insets.top + 16, accuracy: 0.5)
+        }
+    }
+
     func testNativeCardsRefreshWithoutIdentityChangesAndRespectFold() async throws {
         let grid = SimplePageGridView<String>()
         var title = "Original"
@@ -249,6 +294,38 @@ import UIKit
             let refreshed = try XCTUnwrap(grid.collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
             XCTAssertEqual(refreshed.frame.height, height, accuracy: 0.5)
         }
+    }
+
+    func testTallSwiftUICardCanScrollThroughHorizontalFold() async throws {
+        let host = UIHostingController(rootView: SimplePageGrid(["a"], onReorder: { _, _ in true }, reservedRegions: { view in
+            [CGRect(x: 0, y: 280, width: view.bounds.width, height: 40)]
+        }) { _ in
+            Color.blue.frame(height: 1000)
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        await settle(grid)
+        let collection = grid.collectionView
+        let path = IndexPath(item: 0, section: 0)
+        XCTAssertEqual(try XCTUnwrap(collection.layoutAttributesForItem(at: path)).frame.height, 1000, accuracy: 0.5)
+        let minimum = -collection.adjustedContentInset.top
+        let maximum = max(minimum, collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom)
+        let samples: Set<CGFloat> = [0, 250, 500, 750, 999]
+        var reached: Set<CGFloat> = []
+        let fold = CGRect(x: 0, y: 280, width: grid.bounds.width, height: 40)
+        for offset in Array(stride(from: minimum, through: maximum, by: 4)) + [maximum] {
+            collection.setContentOffset(CGPoint(x: -collection.adjustedContentInset.left, y: offset), animated: false)
+            collection.layoutIfNeeded()
+            let frame = try XCTUnwrap(collection.layoutAttributesForItem(at: path)).frame
+            for sample in samples {
+                let point = grid.convert(CGPoint(x: frame.midX, y: frame.minY + sample), from: collection)
+                if grid.bounds.inset(by: grid.safeAreaInsets).contains(point), !fold.contains(point) { reached.insert(sample) }
+            }
+        }
+        XCTAssertEqual(reached, samples)
     }
 
     private func descendants(_ view: UIView) -> [UIView] {

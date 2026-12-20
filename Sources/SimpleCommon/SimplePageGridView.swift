@@ -95,6 +95,7 @@ public struct SimplePageGridConfiguration {
             return true
         }
         delegate.move = { [weak self] gesture in self?.move(gesture) }
+        delegate.insetsChanged = { [weak self] in self?.setNeedsLayout() }
         let gesture = UILongPressGestureRecognizer(target: delegate, action: #selector(SimplePageGridDelegate.handleMove(_:)))
         gesture.minimumPressDuration = configuration.showsReorderHandle ? 0 : 0.3
         gesture.delegate = delegate
@@ -143,6 +144,11 @@ public struct SimplePageGridConfiguration {
         setNeedsLayout()
     }
 
+    public override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         let previousSize = collectionView.bounds.size
@@ -154,8 +160,16 @@ public struct SimplePageGridConfiguration {
         collectionView.frame = bounds
         var geometry = configuration.geometry
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        geometry.insets.leading += rtl ? collectionView.adjustedContentInset.right : collectionView.adjustedContentInset.left
-        geometry.insets.trailing += rtl ? collectionView.adjustedContentInset.left : collectionView.adjustedContentInset.right
+        let adjusted = collectionView.adjustedContentInset
+        let explicit = collectionView.contentInset
+        // Automatic adjustment may cover only the scrolling axis. Apply the safe
+        // area that UIKit has not already included, while retaining explicit insets.
+        let left = max(0, safeAreaInsets.left - (adjusted.left - explicit.left))
+        let right = max(0, safeAreaInsets.right - (adjusted.right - explicit.right))
+        geometry.insets.leading += rtl ? right : left
+        geometry.insets.trailing += rtl ? left : right
+        geometry.insets.top += max(0, safeAreaInsets.top - (adjusted.top - explicit.top))
+        geometry.insets.bottom += max(0, safeAreaInsets.bottom - (adjusted.bottom - explicit.bottom))
         geometry.minimumCardHeight = UIFontMetrics(forTextStyle: .headline)
             .scaledValue(for: geometry.minimumCardHeight, compatibleWith: traitCollection)
         var regions: [CGRect] = []
@@ -169,7 +183,7 @@ public struct SimplePageGridConfiguration {
                 #endif
             }
         }
-        let changed = gridLayout.update(geometry: geometry, regions: regions, rightToLeft: rtl,
+        let changed = gridLayout.update(geometry: geometry, regions: regions, viewportInsets: adjusted, rightToLeft: rtl,
                                         accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
         if changed || previousSize != bounds.size {
             if movement != nil { collectionView.cancelInteractiveMovement(); finishMovement() }
@@ -291,7 +305,9 @@ public struct SimplePageGridConfiguration {
     var menu: ([IndexPath], CGPoint) -> UIContextMenuConfiguration? = { _, _ in nil }
     var acceptTouch: (UITouch) -> Bool = { _ in false }
     var move: (UILongPressGestureRecognizer) -> Void = { _ in }
+    var insetsChanged: () -> Void = {}
 
+    func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) { insetsChanged() }
     @objc func handleMove(_ gesture: UILongPressGestureRecognizer) { move(gesture) }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool { acceptTouch(touch) }
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
@@ -361,15 +377,19 @@ public struct SimplePageGridConfiguration {
 @MainActor private final class SimplePageCollectionLayout: UICollectionViewLayout {
     private var geometry = SimplePageGridGeometry()
     private var regions: [CGRect] = []
+    private var viewportInsets: UIEdgeInsets = .zero
     private var rightToLeft = false
     private var accessibility = false
     private var heights: [Int: CGFloat] = [:]
     private var items: [UICollectionViewLayoutAttributes] = []
     private var size: CGSize = .zero
 
-    @discardableResult func update(geometry: SimplePageGridGeometry, regions: [CGRect], rightToLeft: Bool, accessibility: Bool) -> Bool {
-        guard self.geometry != geometry || self.regions != regions || self.rightToLeft != rightToLeft || self.accessibility != accessibility else { return false }
-        self.geometry = geometry; self.regions = regions; self.rightToLeft = rightToLeft; self.accessibility = accessibility
+    @discardableResult func update(geometry: SimplePageGridGeometry, regions: [CGRect], viewportInsets: UIEdgeInsets,
+                                  rightToLeft: Bool, accessibility: Bool) -> Bool {
+        guard self.geometry != geometry || self.regions != regions || self.viewportInsets != viewportInsets ||
+                self.rightToLeft != rightToLeft || self.accessibility != accessibility else { return false }
+        self.geometry = geometry; self.regions = regions; self.viewportInsets = viewportInsets
+        self.rightToLeft = rightToLeft; self.accessibility = accessibility
         resetMeasurements()
         return true
     }
@@ -383,8 +403,12 @@ public struct SimplePageGridConfiguration {
         super.prepare()
         guard let view = collectionView else { return }
         let count = view.numberOfSections > 0 ? view.numberOfItems(inSection: 0) : 0
+        let viewport = CGSize(width: max(0, view.bounds.width - viewportInsets.left - viewportInsets.right),
+                              height: max(0, view.bounds.height - viewportInsets.top - viewportInsets.bottom))
+        let exclusions = regions.map { $0.offsetBy(dx: -viewportInsets.left, dy: -viewportInsets.top) }
+        let offset = CGPoint(x: view.contentOffset.x + viewportInsets.left, y: view.contentOffset.y + viewportInsets.top)
         let result = geometry.frames(itemHeights: (0..<count).map { heights[$0] ?? geometry.minimumCardHeight },
-                                     viewport: view.bounds.size, reservedRegions: regions, contentOffset: view.contentOffset,
+                                     viewport: viewport, reservedRegions: exclusions, contentOffset: offset,
                                      isRightToLeft: rightToLeft, accessibilitySize: accessibility)
         items = result.items.enumerated().map { index, frame in
             let attributes = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
