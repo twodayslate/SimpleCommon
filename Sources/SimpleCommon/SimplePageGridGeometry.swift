@@ -44,16 +44,20 @@ public struct SimplePageGridGeometry: Equatable {
             !$0.isNull && !$0.isInfinite && $0.origin.x.isFinite && $0.origin.y.isFinite &&
             $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 && $0.intersects(bounds)
         }
-        let divisions = regions.filter { $0.height > $0.width && $0.minX > left && $0.maxX < end }
+        let divisions = regions.filter { $0.height > $0.width && $0.maxX > left && $0.minX < end }
             .sorted { $0.minX < $1.minX }
         var bands: [ClosedRange<CGFloat>] = []
         var cursor = left
         for region in divisions {
-            if region.minX > cursor { bands.append(cursor...region.minX) }
-            cursor = max(cursor, region.maxX)
+            let start = max(left, region.minX)
+            if start > cursor { bands.append(cursor...start) }
+            cursor = max(cursor, min(end, region.maxX))
         }
         if end > cursor { bands.append(cursor...end) }
-        if bands.isEmpty { bands = [left...end] }
+        if bands.isEmpty {
+            guard divisions.isEmpty else { return ([], CGSize(width: width, height: 0)) }
+            bands = [left...end]
+        }
 
         var slots: [(x: CGFloat, width: CGFloat)] = []
         for (bandIndex, band) in bands.enumerated() {

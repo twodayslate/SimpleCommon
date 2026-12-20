@@ -94,8 +94,10 @@ SimplePageGrid(
 The card builder accepts any SwiftUI view, including custom backgrounds, controls,
 and menus. The full parent environment is forwarded to the hosted content. Stable
 IDs retain hosted SwiftUI state during content refreshes; keep durable state in the
-app's model because offscreen collection cells are reused. For cards containing
-individually accessible controls, set `groupsCardAccessibility = false`. Route taps
+app's model because offscreen collection cells are reused. Changes to a card's own
+SwiftUI state can grow or shrink its row and the grid's content size without an
+explicit apply. For cards containing individually accessible controls, set
+`groupsCardAccessibility = false`. Route taps
 through `onSelect`, or supply the card's own controls when their actions differ.
 
 The callback initializer works with @State, observable models, custom Bindings, and
@@ -140,7 +142,8 @@ The UIKit implementation powers both APIs. It reads active division and occlusio
 regions in `layoutSubviews`, so UIKit invalidates the layout when they change. Region
 frames already include recommended interaction margins. Vertical divisions produce
 columns on each side, including unequal pane widths and one column per pane at
-accessibility text sizes. Horizontal divisions/occlusions leave a gap before any
+accessibility text sizes. Vertical regions touching an edge trim the usable column
+space. Horizontal divisions/occlusions leave a gap before any
 intersecting row; the gap follows the viewport during scrolling. One logical ID
 order spans the entire grid, allowing movement between panes. Relayout preserves
 the first visible card's vertical position when possible; an active drag is canceled
@@ -242,6 +245,8 @@ The package tests cover layout persistence, overflow ordering, unavailable short
 stale edits, fold geometry, and AFT's existing ordering regressions. iOS renderer tests
 also cover native handle movement across panes, scope changes during a drag, VoiceOver
 reordering, inherited environments, captured SwiftUI state, and content refreshes.
+Regression coverage also checks live row growth/shrinkage, edge exclusions, and
+moving either navigation entry into More with `.anyVisible`.
 Catalyst's hostless package runner skips window-based renderer tests; those need an
 app test host. The example was also checked in the Duo simulator with active vertical
 and horizontal folds, unfolding, cross-pane dragging, and a live custom card update.

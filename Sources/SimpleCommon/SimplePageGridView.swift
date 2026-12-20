@@ -127,6 +127,12 @@ public struct SimplePageGridConfiguration {
         apply(pages, revision: revision)
     }
 
+    func updateCardHeight(_ height: CGFloat, for cell: SimplePageGridCell) {
+        guard height.isFinite, let path = collectionView.indexPath(for: cell) else { return }
+        if movement != nil { pendingApply = true; return }
+        gridLayout.updateHeight(max(cell.minimumHeight, ceil(height)), at: path)
+    }
+
     private func updateAppearance() {
         collectionView.backgroundColor = configuration.backgroundColor
         for gesture in collectionView.gestureRecognizers ?? [] {
@@ -368,6 +374,11 @@ public struct SimplePageGridConfiguration {
         return true
     }
     func resetMeasurements() { heights.removeAll(); invalidateLayout() }
+    func updateHeight(_ height: CGFloat, at path: IndexPath) {
+        guard abs((heights[path.item] ?? geometry.minimumCardHeight) - height) > 0.5 else { return }
+        heights[path.item] = height
+        invalidateLayout()
+    }
     override func prepare() {
         super.prepare()
         guard let view = collectionView else { return }

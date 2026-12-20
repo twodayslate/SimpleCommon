@@ -98,7 +98,11 @@ import UIKit
         }
         cell.detachController()
         cell.contentConfiguration = nil
-        let host = UIHostingController(rootView: root)
+        let host = SimplePageCardHostingController(rootView: root)
+        host.onHeightChange = { [weak self, weak cell, weak host] height in
+            guard let cell, cell.embeddedController === host else { return }
+            self?.grid.updateCardHeight(height, for: cell)
+        }
         if #available(iOS 16.0, *) { host.sizingOptions = .intrinsicContentSize }
         if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
         addChild(host)
@@ -125,6 +129,29 @@ import UIKit
             child.willMove(toParent: nil)
             child.view.removeFromSuperview()
             child.removeFromParent()
+        }
+    }
+}
+
+@MainActor private final class SimplePageCardHostingController<Content: View>: UIHostingController<Content> {
+    var onHeightChange: ((CGFloat) -> Void)?
+    private var measurementScheduled = false
+    private var measuredSize: CGSize?
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        guard !measurementScheduled else { return }
+        measurementScheduled = true
+        // SwiftUI can lay out again without a representable update. Measure after
+        // that pass, and keep collection invalidation outside UIKit's layout callback.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.measurementScheduled = false
+            guard self.parent != nil, self.view.bounds.width > 0 else { return }
+            let size = self.sizeThatFits(in: CGSize(width: self.view.bounds.width, height: UIView.layoutFittingExpandedSize.height))
+            guard size != self.measuredSize else { return }
+            self.measuredSize = size
+            self.onHeightChange?(size.height)
         }
     }
 }

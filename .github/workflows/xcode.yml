@@ -15,11 +15,32 @@ jobs:
         destination:
           - 'platform=macOS'
           - 'platform=macOS,variant=Mac Catalyst'
-          - 'platform=iOS Simulator,name=iPhone 16,OS=latest'
+          - 'platform=iOS Simulator'
 
     steps:
     - uses: actions/checkout@v4
     - name: List Schemes
       run: xcodebuild -showdestinations -scheme SimpleCommon
+    - name: Select Destination
+      id: destination
+      env:
+        TEST_DESTINATION: ${{ matrix.destination }}
+      run: |
+        if [[ "$TEST_DESTINATION" == 'platform=iOS Simulator' ]]; then
+          simulator_id=$(xcrun simctl list devices available --json | python3 -c '
+        import json, re, sys
+        devices = json.load(sys.stdin)["devices"]
+        runtimes = sorted((key for key in devices if ".iOS-" in key),
+                          key=lambda key: tuple(map(int, re.findall(r"\d+", key))), reverse=True)
+        phones = [device["udid"] for runtime in runtimes for device in devices[runtime]
+                  if device["isAvailable"] and device["name"].startswith("iPhone")]
+        if not phones:
+            sys.exit("No available iPhone simulator is installed")
+        print(phones[0])')
+          TEST_DESTINATION="$TEST_DESTINATION,id=$simulator_id"
+        fi
+        printf 'destination=%s\n' "$TEST_DESTINATION" >> "$GITHUB_OUTPUT"
     - name: Build and Test
-      run: xcodebuild test -scheme SimpleCommon -destination "${{ matrix.destination }}"
+      env:
+        TEST_DESTINATION: ${{ steps.destination.outputs.destination }}
+      run: xcodebuild test -scheme SimpleCommon -destination "$TEST_DESTINATION"

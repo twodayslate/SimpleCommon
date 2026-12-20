@@ -127,6 +127,18 @@ final class SimplePageLayoutTests: XCTestCase {
         XCTAssertEqual(layout.presentation(tabLimit: 4).tabs[2], "pages")
     }
 
+    func testAnyVisiblePolicyCanMoveEitherNavigationEntryIntoMore() {
+        for (direct, replacement) in [("settings", "pages"), ("pages", "settings")] {
+            var layout = SimplePageLayout(order: ["a", "b", "c", direct, "d", replacement],
+                                          visible: ["a", "b", "c", "d", "pages", "settings"], launcherPages: [],
+                                          navigationPages: ["pages", "settings"], navigationPolicy: .anyVisible)
+            let presentation = layout.presentation(tabLimit: 5)
+            XCTAssertTrue(layout.moveTabs(from: [3], to: 6, in: presentation))
+            XCTAssertEqual(layout.presentation(tabLimit: 5).tabs, ["a", "b", "c", replacement, "d", direct])
+            XCTAssertEqual(layout.presentation(tabLimit: 5).overflow, ["d", direct])
+        }
+    }
+
     func testLegacyEncoderRejectsAmbiguousIDsAndSnapshotSupportsThem() throws {
         let layout = SimplePageLayout(order: ["a,b", "-hidden", "x|y"], visible: ["a,b"], launcherPages: ["x|y"])
         XCTAssertThrowsError(try layout.legacyRawValue { $0 })

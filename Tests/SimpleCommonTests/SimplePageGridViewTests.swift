@@ -212,6 +212,45 @@ import UIKit
         XCTAssertEqual(probe.values["a"]?.identity, original.identity)
     }
 
+    func testCardInternalStateResizesItsRowAndContentSize() async throws {
+        let driver = CardHeightDriver()
+        let host = UIHostingController(rootView: SimplePageGrid(["a", "b", "c", "d"], onReorder: { _, _ in true }) { id in
+            ResizingCard(id: id, driver: driver)
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        for _ in 0..<50 where driver.update == nil {
+            host.view.layoutIfNeeded()
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let update = try XCTUnwrap(driver.update)
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        for height: CGFloat in [400, 140, 108] {
+            update(height)
+            for _ in 0..<50 {
+                host.view.layoutIfNeeded()
+                grid.collectionView.layoutIfNeeded()
+                let frame = grid.collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame
+                if frame?.height == height { break }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let first = try XCTUnwrap(grid.collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+            let peer = try XCTUnwrap(grid.collectionView.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)))
+            let nextRow = try XCTUnwrap(grid.collectionView.layoutAttributesForItem(at: IndexPath(item: 2, section: 0)))
+            XCTAssertEqual(first.frame.height, height, accuracy: 0.5)
+            XCTAssertEqual(peer.frame.height, height, accuracy: 0.5)
+            XCTAssertEqual(nextRow.frame.minY, first.frame.maxY + 12, accuracy: 0.5)
+            XCTAssertEqual(grid.collectionView.contentSize.height, nextRow.frame.maxY + 16, accuracy: 0.5)
+
+            // Reconfiguring the same identities must retain both state and the new height.
+            grid.apply(grid.pages)
+            await settle(grid)
+            let refreshed = try XCTUnwrap(grid.collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+            XCTAssertEqual(refreshed.frame.height, height, accuracy: 0.5)
+        }
+    }
+
     private func descendants(_ view: UIView) -> [UIView] {
         [view] + view.subviews.flatMap(descendants)
     }
@@ -269,6 +308,21 @@ private struct CapturedStateGrid: View {
             EnvironmentCard(id: id, probe: probe).environment(\.pageGridTestMarker, marker)
         }
         .onAppear { driver.update = { marker = $0 } }
+    }
+}
+
+@MainActor private final class CardHeightDriver {
+    var update: ((CGFloat) -> Void)?
+}
+
+private struct ResizingCard: View {
+    let id: String
+    let driver: CardHeightDriver
+    @State private var height: CGFloat = 108
+
+    var body: some View {
+        Color.blue.frame(height: id == "a" ? height : 108)
+            .onAppear { if id == "a" { driver.update = { height = $0 } } }
     }
 }
 #endif

@@ -27,6 +27,34 @@ final class SimplePageGridGeometryTests: XCTestCase {
         }
     }
 
+    func testVerticalEdgeExclusionsLeaveVisibleColumnsWhileScrolling() {
+        let viewport = CGSize(width: 600, height: 700)
+        let left = CGRect(x: -10, y: 0, width: 40, height: 700)
+        let right = CGRect(x: 570, y: 0, width: 40, height: 700)
+        for regions in [[left], [right], [left, right]] {
+            for rtl in [false, true] {
+                for offset: CGFloat in [0, 100] {
+                    let result = SimplePageGridGeometry().frames(itemHeights: Array(repeating: 108, count: 20), viewport: viewport,
+                                                                 reservedRegions: regions, contentOffset: CGPoint(x: 0, y: offset),
+                                                                 isRightToLeft: rtl)
+                    XCTAssertEqual(result.items.count, 20)
+                    XCTAssertEqual(result.items[0].minY, 16)
+                    XCTAssertTrue(result.items.contains { $0.offsetBy(dx: 0, dy: -offset).intersects(CGRect(origin: .zero, size: viewport)) })
+                    let minimumX = regions.contains(left) ? left.maxX : 16
+                    let maximumX = regions.contains(right) ? right.minX : 584
+                    XCTAssertTrue(result.items.allSatisfy { $0.width > 0 && $0.minX >= minimumX && $0.maxX <= maximumX })
+                }
+            }
+        }
+    }
+
+    func testFullyOccludedColumnsHaveNoCardFrames() {
+        let result = SimplePageGridGeometry().frames(itemHeights: [108, 108], viewport: CGSize(width: 600, height: 700),
+                                                     reservedRegions: [CGRect(x: -10, y: 0, width: 620, height: 700)])
+        XCTAssertTrue(result.items.isEmpty)
+        XCTAssertEqual(result.contentSize, CGSize(width: 600, height: 0))
+    }
+
     func testLargeTextRowsGrowAndOrdinaryGridCollapsesToOneColumn() {
         let result = SimplePageGridGeometry().frames(itemHeights: [240, 108, 160], viewport: CGSize(width: 400, height: 800),
                                                      accessibilitySize: true)

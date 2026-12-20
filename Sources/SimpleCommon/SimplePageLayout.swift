@@ -123,12 +123,13 @@ public struct SimplePageLayout<ID: Hashable>: Equatable {
         let dragged = offsets.map { displayed[$0] }
         let moved = Set(dragged)
         let proposedTabs = proposed.filter(isVisible)
-        if proposedTabs == displayed.filter(isVisible) {
+        if navigationPolicy == .anyVisible {
+            // ChainOfCustody allows the other navigation entry to replace a dragged one.
+            proposed = adjusted(proposed, limit: presentation.limit, moved: moved)
+        } else if proposedTabs == displayed.filter(isVisible) {
             proposed = moving(saved, from: offsets, to: destination)
         } else {
-            let required = navigationPolicy == .preferred ? [anchor] : navigationPages.filter(isVisible)
-            if Set(proposedTabs.prefix(start)).isDisjoint(with: required),
-               !moved.isDisjoint(with: required) { return false }
+            if !proposedTabs.prefix(start).contains(anchor), moved.contains(anchor) { return false }
             guard let target = proposed.firstIndex(where: moved.contains) else { return false }
             var reordered = saved.filter { !moved.contains($0) }
             let next = proposed.dropFirst(target + dragged.count).first { $0 != anchor }
