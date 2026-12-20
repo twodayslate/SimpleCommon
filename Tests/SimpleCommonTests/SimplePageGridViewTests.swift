@@ -367,7 +367,7 @@ import UIKit
         var commits = 0
         func root(disabled: Bool, revision: String) -> some View {
             SimplePageGrid(["a", "b"]) { id in
-                Button(id) { selections.append("button-\(id)") }
+                SimplePageGridButton(id, systemImage: "star") { selections.append("button-\(id)") }
             }
                 .onReorder { _, _ in commits += 1; return true }
                 .onSelect { selections.append($0) }
@@ -559,7 +559,7 @@ private struct EnvironmentCard: View {
     @State private var identity = UUID()
 
     var body: some View {
-        SimplePageCard(icon: { Image(systemName: "star") }, title: { Text(marker) })
+        SimplePageGridButton(action: {}, icon: { Image(systemName: "star") }, title: { Text(marker) })
             .task(id: marker) { await MainActor.run { probe.values[id] = (marker, identity) } }
     }
 }
@@ -591,7 +591,9 @@ private struct ResizingCard: View {
     @State private var height: CGFloat = 108
 
     var body: some View {
-        Color.blue.frame(height: id == "a" ? height : 108)
+        SimplePageGridButton(action: {}) {
+            Color.blue.frame(height: id == "a" ? height : 108)
+        }
             .onAppear { if id == "a" { driver.update = { height = $0 } } }
     }
 }

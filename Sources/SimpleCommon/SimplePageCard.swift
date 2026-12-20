@@ -16,7 +16,7 @@ public struct SimplePageCard<Icon: View, Title: View, Supplement: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             icon.font(.largeTitle).foregroundStyle(.tint)
             title.font(.headline).foregroundStyle(.primary)
-            supplement
+            supplement.font(.subheadline).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)

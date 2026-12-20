@@ -51,10 +51,15 @@ private struct PagesDemoView: View {
 
     var body: some View {
         SimplePageGrid(layout.launcherPages) { page in
-            Button { selected = page } label: {
-                DemoPageCard(page: page, count: count).contentShape(Rectangle())
+            SimplePageGridButton(action: { selected = page }) {
+                Image(systemName: demoPageSymbols[page] ?? "square")
+            } title: {
+                Text(demoPageTitles[page] ?? page)
+            } supplement: {
+                if page == "items" {
+                    Text("\(count) active items")
+                }
             }
-            .buttonStyle(.plain)
             .accessibilityIdentifier("launch-page-\(page)")
             .contextMenu {
                 Button {
@@ -101,23 +106,6 @@ private struct PagesDemoView: View {
         .alert("Opened \(selected.flatMap { demoPageTitles[$0] } ?? "page")", isPresented: Binding(
             get: { selected != nil }, set: { if !$0 { selected = nil } }
         )) { Button("OK") { selected = nil } }
-    }
-}
-
-private struct DemoPageCard: View {
-    let page: String
-    let count: Int
-
-    var body: some View {
-        SimplePageCard {
-            Image(systemName: demoPageSymbols[page] ?? "square")
-        } title: {
-            Text(demoPageTitles[page] ?? page)
-        } supplement: {
-            if page == "items" {
-                Text("\(count) active items").font(.subheadline).foregroundStyle(.secondary)
-            }
-        }
     }
 }
 

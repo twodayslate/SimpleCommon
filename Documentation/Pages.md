@@ -1,13 +1,14 @@
 # Pages and reorderable cards
 
 SimpleCommon supplies a value-type page layout, a UIKit grid, a SwiftUI wrapper of
-that grid, default card content in both frameworks, and composable settings controls.
+that grid, shared SwiftUI launcher buttons, default card content in both frameworks,
+and composable settings controls.
 Apps keep ownership of navigation, persistence, cloud synchronization, and their page catalog.
 
 ## Availability
 
 - `SimplePageLayout`, its snapshot, and `SimplePageGridGeometry`: every package platform.
-- `SimplePageCard`: every package platform with SwiftUI.
+- `SimplePageCard` and `SimplePageGridButton`: every package platform with SwiftUI.
 - `SimplePageGridView`, `SimplePageGrid`, UIKit card content, menus, and settings controls:
   iOS 15 and Mac Catalyst 15 or later. No package deployment target is raised.
 - Automatic Duo reserved-region adaptation: build with an iOS 27.1+ SDK and Swift
@@ -67,17 +68,13 @@ app knows were deleted. Availability changes must not call it.
 
 ```swift
 SimplePageGrid(layout.launcherPages) { id in
-    Button { navigation.open(id) } label: {
-        SimplePageCard {
-            icon(for: id) // an asset, symbol, custom icon, or live record view
-        } title: {
-            Text(title(for: id))
-        } supplement: {
-            badge(for: id)
-        }
-        .contentShape(Rectangle())
+    SimplePageGridButton(action: { navigation.open(id) }) {
+        icon(for: id) // an asset, symbol, custom icon, or live record view
+    } title: {
+        Text(title(for: id))
+    } supplement: {
+        badge(for: id)
     }
-    .buttonStyle(.plain)
     .accessibilityIdentifier("launch-page-\(id)")
     .contextMenu {
         Button(layout.isVisible(id) ? "Hide from Tabs" : "Show in Tabs") {
@@ -92,7 +89,40 @@ SimplePageGrid(layout.launcherPages) { id in
 .pageGridRevision(activePairingID)
 ```
 
-The content builder accepts any SwiftUI view, including `Button`, `NavigationLink`,
+Use `SimplePageGridButton` for consistent launcher buttons across apps. Its standard
+card uses `SimplePageCard` for the same icon/title spacing, padding, Dynamic Type
+typography, and secondary supplementary content. It supplies plain button styling
+and a full-width rectangular tap target. The grid supplies the card background,
+corner radius, and drag handle, so these stay consistent with the grid configuration.
+
+For a title and SF Symbol, use the Button-style convenience initializer:
+
+```swift
+SimplePageGridButton("Calendar", systemImage: "calendar") {
+    navigation.open(.calendar)
+}
+```
+
+String literals use `LocalizedStringKey` and resolve in the consuming app's bundle;
+runtime strings display verbatim. For explicit localization bundles/tables or asset
+images, pass `title: Text(...)`, `image: Image(...)`, and `action:`. The icon/title
+builders support custom icons and optional supplementary views such as live counts.
+An `action:label:` initializer also accepts an existing custom card:
+
+```swift
+SimplePageGridButton(action: { navigation.open(id) }) {
+    CustomPageCard(page: id)
+}
+.disabled(!isAvailable(id))
+.tint(.purple)
+.accessibilityIdentifier("launch-page-\(id)")
+```
+
+Standard `.contextMenu`, `.accessibilityLabel`, and `.accessibilityAction` modifiers
+work directly on the shared button. Its label can update from SwiftUI state without
+changing page IDs, and drag handles remain the grid's responsibility.
+
+The grid content builder accepts any SwiftUI view, including `Button`, `NavigationLink`,
 custom backgrounds, controls, and `.contextMenu`. SwiftUI content owns its accessibility
 by default; use standard `.accessibilityLabel`, `.accessibilityIdentifier`, and
 `.accessibilityAction` modifiers on those views. The full parent environment is
