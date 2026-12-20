@@ -29,8 +29,8 @@ public struct SimplePageGridGeometry: Equatable {
     public init() {}
 
     /// Computes row-major frames. A vertical division creates columns on either side;
-    /// horizontal divisions and occlusions move rows that fit below the reserved area.
-    /// Oversized rows scroll continuously through the largest clear pane.
+    /// horizontal divisions and occlusions move rows that fit below the final reserved area.
+    /// Other rows scroll continuously through the largest clear pane.
     /// Passing a content offset keeps horizontal exclusions attached to the viewport.
     public func frames(itemHeights: [CGFloat], viewport: CGSize, reservedRegions: [CGRect] = [],
                        contentOffset: CGPoint = .zero, isRightToLeft: Bool = false,
@@ -98,6 +98,7 @@ public struct SimplePageGridGeometry: Equatable {
             paneStart = max(paneStart, obstacle.maxY + gap)
         }
         considerPane(endingAt: viewportBottom)
+        let bottomPaneHeight = max(0, viewportBottom - paneStart)
         let obstacles = viewportObstacles.map {
             $0.offsetBy(dx: contentOffset.x, dy: contentOffset.y)
         }
@@ -108,9 +109,10 @@ public struct SimplePageGridGeometry: Equatable {
         while index < itemHeights.count {
             let row = Array(itemHeights[index..<min(index + slots.count, itemHeights.count)])
             let height = max(finite(minimumCardHeight), row.map(finite).max() ?? 0)
-            if !obstacles.isEmpty, let pane = largestPane, height > pane.upperBound - pane.lowerBound {
-                // Moving an oversized row with the viewport would pin it beside
-                // the fold. Keep its position fixed and let all of it scroll into view.
+            if !obstacles.isEmpty, let pane = largestPane, height > bottomPaneHeight {
+                // A moving gap is safe only if the row can settle below the last
+                // obstacle. Otherwise keep positions and scroll range stable so
+                // every part of the row can pass through the largest clear pane.
                 y = max(y, pane.lowerBound)
                 bottomPadding = max(bottomPadding, bounds.height - pane.upperBound)
             } else {
