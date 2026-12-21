@@ -47,7 +47,7 @@ public struct SimplePageGridConfiguration {
     private var dataSource: UICollectionViewDiffableDataSource<Int, ID>!
     private var revision: AnyHashable?
     private var movementStart: (page: ID, point: CGPoint, revision: AnyHashable?)?
-    private var movement: (initial: [ID], revision: AnyHashable?, offset: CGPoint)?
+    private var movement: (page: ID, initial: [ID], revision: AnyHashable?, offset: CGPoint)?
     private var pendingApply = false
     private var applyingConfiguration = false
     private var applyGeneration: UInt = 0
@@ -268,7 +268,7 @@ public struct SimplePageGridConfiguration {
                   let cell = collectionView.cellForItem(at: path),
                   collectionView.beginInteractiveMovementForItem(at: path) else { return }
             let offset = CGPoint(x: cell.center.x - start.point.x, y: cell.center.y - start.point.y)
-            movement = (pages, revision, offset)
+            movement = (start.page, pages, revision, offset)
             collectionView.updateInteractiveMovementTargetPosition(CGPoint(x: point.x + offset.x, y: point.y + offset.y))
         case .changed, .ended:
             guard let movement else { return }
@@ -285,9 +285,12 @@ public struct SimplePageGridConfiguration {
     }
 
     private func finishReorder(initial: [ID], proposed: [ID]) {
-        let unchanged = movement.map { $0.initial == pages && $0.revision == revision } ?? (initial == pages)
+        let allowed = movement.map {
+            $0.initial == initial && initial == pages && $0.revision == revision &&
+                configuration.allowsReordering && canReorder($0.page)
+        } ?? false
         let generation = applyGeneration
-        if unchanged && onReorder(initial, proposed) {
+        if allowed && onReorder(initial, proposed) {
             if applyGeneration == generation { pages = proposed }
         }
         pendingApply = true

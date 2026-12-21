@@ -280,6 +280,53 @@ import UIKit
         XCTAssertEqual(collection.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityLabel, "a")
     }
 
+    func testHandleDragRechecksGlobalAndPerPagePermissionAtCommit() async throws {
+        for revokedPermission in ["grid", "dragged-card", "other-card"] {
+            let grid = SimplePageGridView<String>()
+            grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+            var lockedPage: String?
+            grid.canReorder = { $0 != lockedPage }
+            var proposals: [[String]] = []
+            grid.onReorder = { initial, proposed in
+                XCTAssertEqual(initial, ["a", "b"])
+                proposals.append(proposed)
+                return true
+            }
+            grid.apply(["a", "b"])
+            let window = window(for: grid)
+            defer { window.isHidden = true }
+            await settle(grid)
+            let collection = grid.collectionView
+            let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
+            let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
+            let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)) as? SimplePageGridCell)
+            let point = collection.convert(cell.handle.center, from: cell.contentView)
+            XCTAssertTrue(receiver.gestureRecognizer(press, shouldReceive: PageGridTestTouch(point: point)))
+            let probe = PageGridTestPress()
+            probe.point = point; probe.phase = .began
+            receiver.handleMove(probe)
+            let target = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))).center
+            probe.point.x += target.x - cell.center.x
+            probe.phase = .changed
+            receiver.handleMove(probe)
+
+            if revokedPermission == "grid" { grid.configuration.allowsReordering = false }
+            else {
+                lockedPage = revokedPermission == "dragged-card" ? "a" : "b"
+                grid.refresh()
+            }
+            await settle(grid)
+            probe.phase = .ended
+            receiver.handleMove(probe)
+            await settle(grid)
+            let allowed = revokedPermission == "other-card"
+            XCTAssertEqual(proposals, allowed ? [["b", "a"]] : [], revokedPermission)
+            XCTAssertEqual(grid.pages, allowed ? ["b", "a"] : ["a", "b"], revokedPermission)
+            XCTAssertEqual(collection.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityLabel,
+                           allowed ? "b" : "a", revokedPermission)
+        }
+    }
+
     func testSwiftUICardsInheritEnvironmentAndRetainStateOnContentRefresh() async throws {
         let probe = CardProbe()
         func root(_ marker: String) -> some View {

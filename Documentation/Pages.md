@@ -232,6 +232,9 @@ Content updates arriving during a drag are deferred until its transaction comple
 If the displayed IDs or scope revision changed, the old drag is rejected and the
 latest order is restored. Always pass an account/pairing/scene revision when the
 same IDs can appear in different scopes.
+Native drag commits recheck `allowsReordering` and the dragged card's `canReorder`
+permission before calling the app. Revoking either rejects the move and restores
+the latest order; other cards can still move around a card that cannot be dragged.
 VoiceOver move actions also reject a previous scope or disabled reordering. Content
 refreshes within the same scope keep those actions usable.
 
