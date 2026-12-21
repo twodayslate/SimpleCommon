@@ -46,7 +46,7 @@ determines whether the page exists or can be opened. Apps supply availability se
 Hidden tabs retain their position. Tab order and grid order are independent. The
 presentation reserves the last slot for More only after capacity is exceeded and
 keeps a navigation entry directly accessible, without saving a device-specific swap.
-Use `tabLimit: nil` for unrestricted layouts. `.preferred` keeps the first visible
+Use `tabLimit: nil` for unrestricted layouts. `.preferred` keeps the first available visible
 `navigationPages` entry direct; `.anyVisible` accepts any of them. Hiding the final
 navigation entry is rejected. `fallbackNavigationPage` controls recovery when restored
 preferences hide every entry.
@@ -232,6 +232,8 @@ Content updates arriving during a drag are deferred until its transaction comple
 If the displayed IDs or scope revision changed, the old drag is rejected and the
 latest order is restored. Always pass an account/pairing/scene revision when the
 same IDs can appear in different scopes.
+VoiceOver move actions also reject a previous scope or disabled reordering. Content
+refreshes within the same scope keep those actions usable.
 
 ## Settings
 
@@ -334,6 +336,9 @@ UI and navigation policy. Restoring preserves unknown/unavailable IDs, intention
 tile removals, and visibility, while incorporating newly introduced default pages.
 String IDs are useful when older app versions must retain newer IDs.
 The snapshot keeps its existing `order`, `hidden`, and `launcherPages` JSON keys.
+An optional `removedGridPages` key remembers explicit removals of grid-only pages,
+without adding them to the tab order. It is omitted when empty; older snapshots
+remain readable.
 The old `order`/`visible`/`launcherPages` initializer and ambiguous visibility APIs remain
 available as deprecated forwarding aliases, including `SimplePageVisibilityToggle`
 (which has always controlled tab placement). New code should use the explicit names.
@@ -353,6 +358,12 @@ let saved = try layout.legacyRawValue { $0.rawValue }
 
 The parser ignores duplicate IDs and IDs the app's decoder rejects. Dynamic ID
 decoders should accept valid shortcuts even while their records are unavailable.
+With a `|` grid section, omitted IDs already present in the saved tab order stay
+out of the grid; genuinely new default IDs are added. Older strings without `|`
+retain the original default-grid fallback. Grid-only removals use `-ID` tokens
+in the grid section, so `pages|-item` keeps `item` out of the grid without making
+it a tab. Existing app decoders ignore these new removal tokens; preserving those
+removals requires the shared adapter.
 Legacy IDs must be nonempty, cannot begin with `-`, and cannot contain commas,
 vertical bars, or newlines; encoding throws rather than silently corrupting them.
 The Codable snapshot has no such delimiter restriction.
@@ -412,6 +423,10 @@ entries, projected binding transactions and concurrent edits, selection fallback
 with unavailable pages, existing snapshot keys, filtered settings callbacks, and
 layout-backed grid reorder commits. The example's independent switches, protected
 tab explanation, and separate menu actions were also verified in the simulator.
+Persistence regressions preserve removed default and grid-only cards across both
+formats while admitting new defaults. Navigation coverage keeps an available entry
+direct when the preferred one is unavailable. VoiceOver tests reject old scopes
+and disabled reordering while permitting content refreshes within the same scope.
 Safe-area changes are checked in both layout directions and with explicit content
 insets; oversized cards are checked for reachable content around horizontal regions.
 Catalyst's hostless package runner skips window-based renderer tests; those need an

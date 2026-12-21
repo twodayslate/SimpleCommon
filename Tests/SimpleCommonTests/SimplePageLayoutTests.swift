@@ -139,6 +139,139 @@ final class SimplePageLayoutTests: XCTestCase {
         }
     }
 
+    func testLegacyGridRemovalsSurviveAndNewDefaultsAreAdded() throws {
+        for followsTabOrder in [false, true] {
+            let original = defaults()
+            var edited = original
+            edited.setGridVisible(false, for: "host")
+            let raw = try edited.legacyRawValue { $0 }
+            let restored = SimplePageLayout(legacyRawValue: raw, defaults: original,
+                                            pageForID: { $0 }, isLauncherPage: { _ in true },
+                                            missingTilesFollowTabOrder: followsTabOrder)
+            XCTAssertEqual(restored, edited)
+
+            var expanded = original
+            expanded.setTabVisible(true, for: "new")
+            expanded.setGridVisible(true, for: "new")
+            let migrated = SimplePageLayout(legacyRawValue: raw, defaults: expanded,
+                                            pageForID: { $0 }, isLauncherPage: { _ in true },
+                                            missingTilesFollowTabOrder: followsTabOrder)
+            XCTAssertFalse(migrated.isGridVisible("host"))
+            XCTAssertTrue(migrated.isGridVisible("new"))
+
+            for page in edited.gridPages { edited.setGridVisible(false, for: page) }
+            let empty = SimplePageLayout(legacyRawValue: try edited.legacyRawValue { $0 }, defaults: original,
+                                         pageForID: { $0 }, isLauncherPage: { _ in true },
+                                         missingTilesFollowTabOrder: followsTabOrder)
+            XCTAssertTrue(empty.gridPages.isEmpty)
+        }
+    }
+
+    func testSnapshotAndLegacyRememberRemovedGridOnlyPagesWithoutChangingTabs() throws {
+        let original = SimplePageLayout(tabOrder: ["pages"], visibleTabs: ["pages"],
+                                        gridPages: ["grid-only"], navigationPages: ["pages"])
+        var edited = original
+        edited.setGridVisible(false, for: "grid-only")
+        XCTAssertEqual(edited.tabOrder, original.tabOrder)
+        XCTAssertEqual(edited.hiddenTabs, original.hiddenTabs)
+        let data = try JSONEncoder().encode(edited.snapshot)
+        let snapshot = try JSONDecoder().decode(SimplePageLayout<String>.Snapshot.self, from: data)
+        let restored = SimplePageLayout(restoring: snapshot, defaults: original)
+        XCTAssertEqual(restored, edited)
+        XCTAssertTrue(restored.gridPages.isEmpty)
+        XCTAssertEqual(snapshot.removedGridPages, ["grid-only"])
+        let raw = try edited.legacyRawValue { $0 }
+        XCTAssertEqual(raw, "pages|-grid-only")
+
+        var expanded = original
+        expanded.setGridVisible(true, for: "new-grid-only")
+        var migrations = [SimplePageLayout(restoring: snapshot, defaults: expanded)]
+        for followsTabOrder in [false, true] {
+            let legacy = SimplePageLayout(legacyRawValue: raw, defaults: original,
+                                          pageForID: { $0 }, isLauncherPage: { _ in true },
+                                          missingTilesFollowTabOrder: followsTabOrder)
+            XCTAssertEqual(legacy, edited)
+            migrations.append(SimplePageLayout(legacyRawValue: raw, defaults: expanded,
+                                               pageForID: { $0 }, isLauncherPage: { _ in true },
+                                               missingTilesFollowTabOrder: followsTabOrder))
+        }
+        for migrated in migrations {
+            XCTAssertEqual(migrated.gridPages, ["new-grid-only"])
+            XCTAssertEqual(migrated.tabOrder, original.tabOrder)
+        }
+    }
+
+    func testGridOnlyRemovalMetadataClearsWhenShownPinnedOrDeleted() throws {
+        let original = SimplePageLayout(tabOrder: ["pages"], visibleTabs: ["pages"],
+                                        gridPages: ["grid-only"], navigationPages: ["pages"])
+        var layout = original
+        layout.setGridVisible(false, for: "grid-only")
+        layout.setGridVisible(false, for: "grid-only")
+        XCTAssertEqual(layout.snapshot.removedGridPages, ["grid-only"])
+        layout.setGridVisible(true, for: "grid-only")
+        XCTAssertEqual(layout, original)
+        layout.setGridVisible(false, for: "grid-only")
+        layout.setTabVisible(true, for: "grid-only")
+        XCTAssertTrue(layout.snapshot.removedGridPages.isEmpty)
+        XCTAssertFalse(layout.isGridVisible("grid-only"))
+        let restored = SimplePageLayout(restoring: layout.snapshot, defaults: original)
+        XCTAssertEqual(restored, layout)
+        XCTAssertEqual(SimplePageLayout(legacyRawValue: try layout.legacyRawValue { $0 }, defaults: original,
+                                         pageForID: { $0 }, isLauncherPage: { _ in true }), layout)
+        layout.setGridVisible(false, for: "another")
+        layout.remove("another")
+        XCTAssertTrue(layout.snapshot.removedGridPages.isEmpty)
+    }
+
+    func testSnapshotCanonicalizesGridOnlyRemovalMetadata() throws {
+        let snapshot = SimplePageLayout<String>.Snapshot(tabOrder: ["tab"], hiddenTabs: [], gridPages: ["tile"],
+                                                        removedGridPages: ["tab", "tile", "removed", "removed"])
+        XCTAssertEqual(snapshot.removedGridPages, ["removed"])
+        let data = try JSONEncoder().encode(snapshot)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(object["removedGridPages"] as? [String], ["removed"])
+        XCTAssertEqual(try JSONDecoder().decode(SimplePageLayout<String>.Snapshot.self, from: data), snapshot)
+    }
+
+    func testOldLegacySharedOrderAndNewPageMigrationKeepTheirDefaults() {
+        for followsTabOrder in [false, true] {
+            let original = defaults()
+            let restored = SimplePageLayout(legacyRawValue: "ping,host,-pages,-settings", defaults: original,
+                                            pageForID: { $0 }, isLauncherPage: { _ in true },
+                                            missingTilesFollowTabOrder: followsTabOrder)
+            let expected = followsTabOrder ? ["ping", "host", "connectivity", "source", "device"] : original.gridPages
+            XCTAssertEqual(restored.gridPages, expected)
+            let partial = SimplePageLayout(legacyRawValue: "pages|ping", defaults: original,
+                                           pageForID: { $0 }, isLauncherPage: { _ in true },
+                                           missingTilesFollowTabOrder: followsTabOrder)
+            XCTAssertEqual(Set(partial.gridPages), Set(original.gridPages))
+        }
+    }
+
+    func testFilteredPreferredNavigationEntryStaysDirectAndProtectsReorders() throws {
+        for policy in [SimplePageNavigationPolicy.preferred, .anyVisible] {
+            var layout = SimplePageLayout(tabOrder: ["a", "b", "c", "d", "e", "pages", "settings", "offline"],
+                                          visibleTabs: ["a", "b", "c", "d", "e", "pages", "settings"],
+                                          gridPages: [], navigationPages: ["pages", "settings"], navigationPolicy: policy)
+            let initial = layout
+            let rows = layout.presentation(tabLimit: 5, including: { $0 != "pages" && $0 != "offline" })
+            XCTAssertTrue(rows.tabs.prefix(4).contains("settings"))
+            XCTAssertFalse(rows.overflow.contains("settings"))
+            XCTAssertEqual(layout, initial)
+            if policy == .preferred {
+                let settingsIndex = try XCTUnwrap(rows.pages.firstIndex(of: "settings"))
+                XCTAssertFalse(layout.moveTabs(from: IndexSet(integer: settingsIndex), to: rows.pages.count, in: rows))
+                XCTAssertEqual(layout, initial)
+            }
+            let source = try XCTUnwrap(rows.pages.firstIndex(of: "e"))
+            XCTAssertTrue(layout.moveTabs(from: IndexSet(integer: source), to: 0, in: rows))
+            let updated = layout.presentation(tabLimit: 5, including: { $0 != "pages" && $0 != "offline" })
+            XCTAssertTrue(updated.tabs.prefix(4).contains("settings"))
+            XCTAssertEqual(layout.tabOrder.firstIndex(of: "pages"), initial.tabOrder.firstIndex(of: "pages"))
+            XCTAssertEqual(layout.tabOrder.firstIndex(of: "offline"), initial.tabOrder.firstIndex(of: "offline"))
+        }
+    }
+
     func testLegacyEncoderRejectsAmbiguousIDsAndSnapshotSupportsThem() throws {
         let layout = SimplePageLayout(tabOrder: ["a,b", "-hiddenTabs", "x|y"], visibleTabs: ["a,b"], gridPages: ["x|y"])
         XCTAssertThrowsError(try layout.legacyRawValue { $0 })

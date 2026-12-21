@@ -194,6 +194,61 @@ import UIKit
         XCTAssertEqual(grid.pages, ["a", "b"])
     }
 
+    func testOldAccessibilityActionRejectsNewScopeWithSamePages() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+        grid.apply(["a", "b"], revision: "pairing-one")
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        await settle(grid)
+        let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let oldAction = try XCTUnwrap(cell.accessibilityCustomActions?.first)
+        var newScopeCommits = 0
+        grid.onReorder = { _, _ in newScopeCommits += 1; return true }
+        grid.apply(["a", "b"], revision: "pairing-two")
+        await settle(grid)
+        let accepted = oldAction.actionHandler?(oldAction) ?? false
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(newScopeCommits, 0)
+        XCTAssertEqual(grid.pages, ["a", "b"])
+    }
+
+    func testOldNativeAccessibilityActionRejectsDisabledReordering() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+        grid.apply(["a", "b"])
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        await settle(grid)
+        let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let oldAction = try XCTUnwrap(cell.accessibilityCustomActions?.first)
+        var commits = 0
+        grid.onReorder = { _, _ in commits += 1; return true }
+        grid.configuration.allowsReordering = false
+        await settle(grid)
+        let accepted = oldAction.actionHandler?(oldAction) ?? false
+        XCTAssertFalse(accepted)
+        XCTAssertEqual(commits, 0)
+    }
+
+    func testAccessibilityActionRemainsUsableAfterSameScopeContentRefresh() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+        grid.apply(["a", "b"], revision: "pairing-one")
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        await settle(grid)
+        let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let action = try XCTUnwrap(cell.accessibilityCustomActions?.first)
+        var commits = 0
+        grid.onReorder = { _, _ in commits += 1; return true }
+        grid.apply(["a", "b"], revision: "pairing-one")
+        await settle(grid)
+        XCTAssertTrue(action.actionHandler?(action) ?? false)
+        XCTAssertEqual(commits, 1)
+        XCTAssertEqual(grid.pages, ["b", "a"])
+    }
+
     func testScopeChangeDuringHandleDragRestoresLatestOrder() async throws {
         let grid = SimplePageGridView<String>()
         grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }

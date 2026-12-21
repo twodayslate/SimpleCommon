@@ -228,9 +228,11 @@ public struct SimplePageGridConfiguration {
 
     private func moveActions(for page: ID) -> [UIAccessibilityCustomAction] {
         guard configuration.allowsReordering, canReorder(page), let index = pages.firstIndex(of: page) else { return [] }
+        let revision = self.revision
         func action(_ label: String, offset: Int) -> UIAccessibilityCustomAction {
             UIAccessibilityCustomAction(name: label) { [weak self] _ in
-                guard let self, let current = self.pages.firstIndex(of: page), self.canReorder(page),
+                guard let self, self.revision == revision, self.configuration.allowsReordering,
+                      let current = self.pages.firstIndex(of: page), self.canReorder(page),
                       self.pages.indices.contains(current + offset) else { return false }
                 let initial = self.pages
                 let generation = self.applyGeneration
