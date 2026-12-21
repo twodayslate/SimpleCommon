@@ -137,6 +137,7 @@ import UIKit
         guard let controller = controller as? SimplePageGridHostingController<ID, Card> else { return }
         controller.loadViewIfNeeded()
         let grid = controller.grid
+        if #available(iOS 16.0, macCatalyst 16.0, *) { grid.usesSwiftUIReorderActions = true }
         let environment = context.environment
         var configuration = configuration
         configuration.allowsReordering = configuration.allowsReordering && reorder != nil && environment.isEnabled
@@ -147,7 +148,9 @@ import UIKit
             if configuration.groupsCardAccessibility && !environment.isEnabled {
                 cell.accessibilityTraits.insert(.notEnabled)
             }
-            controller?.host(card, id: page, environment: environment, in: cell)
+            var cardEnvironment = environment
+            cardEnvironment.simplePageReorderContext = controller?.grid.reorderContext(for: page)
+            controller?.host(card, id: page, environment: cardEnvironment, in: cell)
         }
         grid.pageAccessibilityLabel = label
         grid.pageAccessibilityIdentifier = identifier

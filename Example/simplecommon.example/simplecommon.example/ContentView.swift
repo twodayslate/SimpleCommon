@@ -15,7 +15,7 @@ struct ContentView: View {
     var body: some View {
         NavigationView {
             List {
-                NavigationLink("Pages (SwiftUI)", destination: PagesDemoView())
+                NavigationLink("Pages integration", destination: PagesIntegrationView())
                 NavigationLink("Pages (UIKit)", destination: UIKitPagesDemo())
                 NavigationLink("Test Mail", destination: MailTestView())
                 NavigationLink("Test Share Sheet", destination: ShareSheetTestView())
@@ -29,84 +29,14 @@ struct ContentView: View {
     }
 }
 
-private let demoPageTitles = [
+let demoPageTitles = [
     "calendar": "Calendar", "notes": "Notes", "items": "Items", "stopwatch": "Stopwatch",
     "documents": "Documents", "calculator": "Calculator", "pages": "Pages", "settings": "Settings"
 ]
-private let demoPageSymbols = [
+let demoPageSymbols = [
     "calendar": "calendar", "notes": "note.text", "items": "shippingbox", "stopwatch": "stopwatch",
     "documents": "doc", "calculator": "plus.forwardslash.minus"
 ]
-
-private struct PagesDemoView: View {
-    @State private var layout = SimplePageLayout(
-        tabOrder: ["calendar", "notes", "items", "stopwatch", "documents", "calculator", "pages", "settings"],
-        visibleTabs: ["calendar", "notes", "items", "stopwatch", "pages"],
-        gridPages: ["calendar", "notes", "items", "stopwatch", "documents", "calculator"],
-        navigationPages: ["pages", "settings"]
-    )
-    @State private var selected: String?
-    @State private var settings = false
-    @State private var count = 3
-
-    var body: some View {
-        SimplePageGrid(layout: $layout) { page in
-            SimplePageGridButton(action: { selected = page }) {
-                Image(systemName: demoPageSymbols[page] ?? "square")
-            } title: {
-                Text(demoPageTitles[page] ?? page)
-            } supplement: {
-                if page == "items" {
-                    Text("\(count) active items")
-                }
-            }
-            .accessibilityIdentifier("launch-page-\(page)")
-            .contextMenu {
-                SimplePageTabVisibilityButton(page, layout: $layout)
-                SimplePageGridVisibilityButton(page, layout: $layout)
-            }
-        }
-        .navigationTitle("Pages")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button { settings = true } label: { Label("Settings", systemImage: "gearshape") }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button { count += 1 } label: { Label("Update Card Content", systemImage: "arrow.clockwise") }
-            }
-        }
-        .sheet(isPresented: $settings) {
-            NavigationStack {
-                List {
-                    SimplePageSettingsSection(layout: $layout, tabLimit: 5) { page in
-                        NavigationLink {
-                            List {
-                                SimplePageTabVisibilitySection(page, layout: $layout) { id in
-                                    Text(demoPageTitles[id] ?? id)
-                                }
-                                Section {
-                                    SimplePageGridVisibilityToggle(page, layout: $layout)
-                                }
-                            }
-                                .navigationTitle(demoPageTitles[page] ?? page)
-                        } label: {
-                            Label(demoPageTitles[page] ?? page, systemImage: demoPageSymbols[page] ?? "square.grid.2x2")
-                        }
-                    } footer: { presentation, editing in
-                        if editing && !presentation.overflow.isEmpty {
-                            Text("Extra visible tabs appear under More. The saved order is shared across devices.")
-                        }
-                    }
-                }
-                .navigationTitle("Settings")
-                .toolbar { Button("Done") { settings = false } }
-            }
-        }
-        .alert("Opened \(selected.flatMap { demoPageTitles[$0] } ?? "page")", isPresented: Binding(
-            get: { selected != nil }, set: { if !$0 { selected = nil } }
-        )) { Button("OK") { selected = nil } }
-    }
-}
 
 private struct UIKitPagesDemo: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIViewController {

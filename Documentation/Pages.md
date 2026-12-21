@@ -12,6 +12,8 @@ Apps keep ownership of navigation, persistence, cloud synchronization, and their
   `SimplePageTabVisibilitySection`: every package platform with SwiftUI.
 - `SimplePageGridView`, `SimplePageGrid`, UIKit card content/menus, and `SimplePageSettingsSection`:
   iOS 15 and Mac Catalyst 15 or later. No package deployment target is raised.
+- Automatic SwiftUI reorder actions and `.pageGridReorderActions()`: iOS 16 and
+  Mac Catalyst 16 or later. Whole-card UIKit actions remain available on iOS 15.
 - Automatic Duo reserved-region adaptation: build with an iOS 27.1+ SDK and Swift
   6.4 or later, running iOS 27.1 or later. Older compilers use the ordinary adaptive layout.
 
@@ -122,6 +124,27 @@ Standard `.contextMenu`, `.accessibilityLabel`, and `.accessibilityAction` modif
 work directly on the shared button. Its label can update from SwiftUI state without
 changing page IDs, and drag handles remain the grid's responsibility.
 
+On iOS 16 and later, `SimplePageGridButton` automatically adds the enclosing grid's
+Move Earlier/Move Later accessibility actions. For a custom `Button`,
+`NavigationLink`, or other primary control, opt in with the same modifier:
+
+```swift
+Button { navigation.open(id) } label: {
+    CustomPageCard(page: id)
+}
+.pageGridReorderActions()
+.disabled(!isAvailable(id))
+```
+
+Actions use the grid's current order, labels, scope, and reorder callback. Boundary
+actions disappear as cards move; disabled reordering and per-page permissions are
+respected. Existing app-defined accessibility actions remain usable. Apply the
+modifier once to the primary control rather than every child in its label. Applying
+it to `SimplePageGridButton` is harmless: the button avoids adding duplicates.
+Outside a grid it adds no actions. Whole-card selection uses the UIKit cell's actions
+instead of duplicating them on hosted SwiftUI controls. Apps supporting iOS 15 can
+continue supplying their own SwiftUI `.accessibilityAction` modifiers there.
+
 The grid content builder accepts any SwiftUI view, including `Button`, `NavigationLink`,
 custom backgrounds, controls, and `.contextMenu`. SwiftUI content owns its accessibility
 by default; use standard `.accessibilityLabel`, `.accessibilityIdentifier`, and
@@ -200,9 +223,11 @@ persist, and return whether the proposed order was accepted.
 When reordering is enabled, the default 44-point trailing handle starts interactive
 movement immediately. The rest of the card remains available for taps, context menus,
 and embedded controls.
-Setting `showsReorderHandle = false` uses a whole-card long press instead. Move Earlier
-and Move Later are always supplied when reordering is enabled, with labels callers
-can localize or replace through `SimplePageGridConfiguration`.
+Setting `showsReorderHandle = false` uses a whole-card long press instead. Whole-card
+UIKit accessibility and opted-in SwiftUI controls supply Move Earlier and Move Later
+when permitted, omitting actions at their respective boundaries. Callers can localize
+or replace the labels through `SimplePageGridConfiguration`. Accepted moves publish
+the completed layout after the hosted controls' actions update.
 
 The UIKit implementation powers both APIs. It reads active division and occlusion
 regions in `layoutSubviews`, so UIKit invalidates the layout when they change. Region
@@ -279,6 +304,28 @@ receives the presentation and editing state for app-specific capacity explanatio
 Use `.pageSettingsEditButtonHidden()` when the surrounding screen owns editing and
 `.pageSettingsFilter { id, editing in ... }` to show dynamic shortcut rows only while
 editing. That filter is combined with the initializer's availability filter.
+
+When the screen supplies its own `EditButton`, share one edit-mode binding with the
+navigation container and list. This keeps the button's Done state and native row
+handles synchronized, with a single Edit button on screen:
+
+```swift
+@State private var editMode = EditMode.inactive
+
+var body: some View {
+    NavigationStack {
+        List {
+            SimplePageSettingsSection(layout: $layout, tabLimit: 5) { id in
+                settingsLink(for: id)
+            }
+            .pageSettingsEditButtonHidden()
+            .id(scopeID)
+        }
+        .toolbar { EditButton() }
+    }
+    .environment(\.editMode, $editMode)
+}
+```
 
 Store/reducer apps can pass a layout value and dispatch edits through `.onMove`:
 
@@ -408,8 +455,10 @@ The Codable snapshot has no such delimiter restriction.
   the existing reducer. Keep deep links, tab host lifetimes, and More transitions in
   their current app features.
 
-The example app includes both UIKit and SwiftUI launchers, a live custom card, tab
-visibility menus, and settings. These package changes do not migrate any consuming
+The example app includes both UIKit and SwiftUI launchers. Its Pages integration
+screen switches between shared buttons, custom controls, and whole-card selection;
+persists independent Personal/Work layouts; and exposes grid/tab menus and settings
+with screen-owned editing. These package changes do not migrate any consuming
 app automatically; each migration must run that app's native navigation, lifecycle,
 reordering, persistence, and device-specific regression coverage before replacing its grid.
 
@@ -435,3 +484,37 @@ insets; oversized cards are checked for reachable content around horizontal regi
 Catalyst's hostless package runner skips window-based renderer tests; those need an
 app test host. The example was also checked in the Duo simulator with active vertical
 and horizontal folds, unfolding, cross-pane dragging, and a live custom card update.
+
+The example's shared `SimpleCommonPages` scheme runs `SimpleCommonPagesUITests`.
+Tests launch directly into the integration screen with isolated demo defaults reset
+between tests. Run it on a phone, then select the Duo test on an iPhone Duo simulator:
+
+```sh
+xcodebuild test \
+  -project Example/simplecommon.example/simplecommon.example.xcodeproj \
+  -scheme SimpleCommonPages \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro Max' \
+  -parallel-testing-enabled NO
+
+xcodebuild test \
+  -project Example/simplecommon.example/simplecommon.example.xcodeproj \
+  -scheme SimpleCommonPages \
+  -destination 'platform=iOS Simulator,name=iPhone Duo' \
+  -only-testing:SimpleCommonPagesUITests/PagesIntegrationUITests/testDuoBookOpenClosedKeepsOrderAndNavigation \
+  -parallel-testing-enabled NO
+```
+
+The UI suite performs real handle and settings-row drags, relaunches to check saved
+order, switches scopes, tests selection and independent placement, and checks
+VoiceOver actions on shared buttons, custom controls, and native cells after dragging.
+These UI tests inspect action-rotor labels; renderer tests invoke the action handlers
+and verify accepted/rejected commits. End-to-end VoiceOver custom-action activation
+still needs a manual device pass: synthesized simulator activation did not reach the
+handler during validation.
+VoiceOver automation requires Xcode 27 and iOS 27; those tests skip on older tools or
+runtimes. The Duo test requires a hinge-capable simulator, restores its original
+angle, and attaches Book/Open/Closed screenshots. It checks order continuity before
+a closed-posture relaunch, then tests navigation after that relaunch to avoid the
+simulator's pending animation-idle signal after changing displays.
+VoiceOver tests restore the service's
+original enabled state. The example app itself still supports iOS 16.

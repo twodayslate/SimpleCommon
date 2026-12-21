@@ -41,6 +41,8 @@ public struct SimplePageGridConfiguration {
     /// With nil, reserved regions are read from UIKit on iOS 27.1 and later.
     public var reservedRegionProvider: ((UIView) -> [CGRect])? { didSet { setNeedsLayout() } }
     public private(set) var pages: [ID] = []
+    /// The SwiftUI bridge puts actions on controls rather than their container.
+    var usesSwiftUIReorderActions = false
 
     private let gridLayout = SimplePageCollectionLayout()
     private let delegate = SimplePageGridDelegate()
@@ -51,6 +53,10 @@ public struct SimplePageGridConfiguration {
     private var pendingApply = false
     private var applyingConfiguration = false
     private var applyGeneration: UInt = 0
+    private var snapshotGeneration: UInt = 0
+    private var reorderContexts: [ID: SimplePageReorderContext] = [:]
+    private var pendingAccessibilityFocus: ID?
+    private var accessibilityUpdate: (page: ID, revision: AnyHashable?)?
 
     public init(configuration: SimplePageGridConfiguration = .init()) {
         self.configuration = configuration
@@ -197,14 +203,65 @@ public struct SimplePageGridConfiguration {
         }
     }
 
-    private func applySnapshot(animatingDifferences: Bool = false) {
+    private func applySnapshot(animatingDifferences: Bool = false, accessibilityFocus: ID? = nil) {
+        if let accessibilityFocus { accessibilityUpdate = (accessibilityFocus, revision) }
+        if accessibilityUpdate?.revision != revision { accessibilityUpdate = nil }
+        snapshotGeneration &+= 1
+        let generation = snapshotGeneration
         var snapshot = NSDiffableDataSourceSnapshot<Int, ID>()
         snapshot.appendSections([0])
         snapshot.appendItems(pages)
         let existing = Set(dataSource.snapshot().itemIdentifiers)
         snapshot.reconfigureItems(pages.filter(existing.contains))
         gridLayout.resetMeasurements()
-        dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
+        dataSource.apply(snapshot, animatingDifferences: animatingDifferences) { [weak self] in
+            guard let self, self.snapshotGeneration == generation else { return }
+            self.synchronizeReorderContexts()
+            guard let update = self.accessibilityUpdate else { return }
+            // Publish the completed layout after hosted controls have received their
+            // current actions. Never focus a hidden cell that delegates to SwiftUI.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.snapshotGeneration == generation,
+                      self.revision == update.revision else { return }
+                self.accessibilityUpdate = nil
+                guard let path = self.dataSource.indexPath(for: update.page) else { return }
+                self.collectionView.layoutIfNeeded()
+                let cell = self.collectionView.cellForItem(at: path)
+                UIAccessibility.post(notification: .layoutChanged, argument: cell?.isAccessibilityElement == true ? cell : nil)
+            }
+        }
+    }
+
+    func reorderContext(for page: ID) -> SimplePageReorderContext {
+        if let context = reorderContexts[page], context.revision == revision { return context }
+        reorderContexts[page]?.invalidate()
+        let context = SimplePageReorderContext(page: AnyHashable(page), revision: revision,
+                                              actions: swiftUIReorderActions(for: page), handler: self)
+        reorderContexts[page] = context
+        return context
+    }
+
+    private func synchronizeReorderContexts() {
+        for (page, context) in reorderContexts {
+            if !pages.contains(page) || context.revision != revision {
+                context.invalidate()
+                reorderContexts.removeValue(forKey: page)
+            } else {
+                context.update(swiftUIReorderActions(for: page))
+            }
+        }
+    }
+
+    private func swiftUIReorderActions(for page: ID) -> [SimplePageReorderAction] {
+        configuration.groupsCardAccessibility ? [] : reorderActions(for: page)
+    }
+
+    private func reorderActions(for page: ID) -> [SimplePageReorderAction] {
+        guard configuration.allowsReordering, canReorder(page), let index = pages.firstIndex(of: page) else { return [] }
+        var actions: [SimplePageReorderAction] = []
+        if index > 0 { actions.append(.init(direction: .earlier, title: configuration.moveEarlierLabel)) }
+        if index + 1 < pages.count { actions.append(.init(direction: .later, title: configuration.moveLaterLabel)) }
+        return actions
     }
 
     private func configure(_ cell: UICollectionViewCell, for page: ID) {
@@ -217,7 +274,10 @@ public struct SimplePageGridConfiguration {
         cell.accessibilityTraits = .button
         cell.accessibilityLabel = pageAccessibilityLabel(page)
         cell.accessibilityIdentifier = pageAccessibilityIdentifier(page)
-        cell.accessibilityCustomActions = moveActions(for: page) + additionalAccessibilityActions(page)
+        // Container actions can be inherited by hosted SwiftUI controls and
+        // duplicate their explicit actions. Keep UIKit-only configuration intact.
+        let includesMoves = configuration.groupsCardAccessibility || !usesSwiftUIReorderActions
+        cell.accessibilityCustomActions = (includesMoves ? moveActions(for: page) : []) + additionalAccessibilityActions(page)
         configureCell(cell, page)
         if let cell = cell as? SimplePageGridCell {
             cell.minimumHeight = configuration.geometry.minimumCardHeight
@@ -227,28 +287,12 @@ public struct SimplePageGridConfiguration {
     }
 
     private func moveActions(for page: ID) -> [UIAccessibilityCustomAction] {
-        guard configuration.allowsReordering, canReorder(page), let index = pages.firstIndex(of: page) else { return [] }
         let revision = self.revision
-        func action(_ label: String, offset: Int) -> UIAccessibilityCustomAction {
-            UIAccessibilityCustomAction(name: label) { [weak self] _ in
-                guard let self, self.revision == revision, self.configuration.allowsReordering,
-                      let current = self.pages.firstIndex(of: page), self.canReorder(page),
-                      self.pages.indices.contains(current + offset) else { return false }
-                let initial = self.pages
-                let generation = self.applyGeneration
-                var proposed = initial
-                proposed.swapAt(current, current + offset)
-                guard self.onReorder(initial, proposed) else { return false }
-                // A callback may have synchronously applied newer data.
-                if self.applyGeneration == generation { self.pages = proposed }
-                self.applySnapshot()
-                return true
+        return reorderActions(for: page).map { action in
+            UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
+                self?.movePage(AnyHashable(page), direction: action.direction, revision: revision) ?? false
             }
         }
-        var actions: [UIAccessibilityCustomAction] = []
-        if index > 0 { actions.append(action(configuration.moveEarlierLabel, offset: -1)) }
-        if index + 1 < pages.count { actions.append(action(configuration.moveLaterLabel, offset: 1)) }
-        return actions
     }
 
     private func isOnHandle(_ point: CGPoint) -> Bool {
@@ -290,8 +334,11 @@ public struct SimplePageGridConfiguration {
                 configuration.allowsReordering && canReorder($0.page)
         } ?? false
         let generation = applyGeneration
+        let movedPage = movement?.page
+        let movedRevision = revision
         if allowed && onReorder(initial, proposed) {
             if applyGeneration == generation { pages = proposed }
+            if initial != proposed && revision == movedRevision { pendingAccessibilityFocus = movedPage }
         }
         pendingApply = true
         // UIKit must finish its data source transaction before restoring/reconfiguring cells.
@@ -301,7 +348,28 @@ public struct SimplePageGridConfiguration {
     private func finishMovement() {
         movementStart = nil
         movement = nil
-        if pendingApply { pendingApply = false; applySnapshot() }
+        if pendingApply {
+            pendingApply = false
+            let focus = pendingAccessibilityFocus
+            pendingAccessibilityFocus = nil
+            applySnapshot(accessibilityFocus: focus)
+        }
+    }
+}
+
+extension SimplePageGridView: SimplePageReorderHandling {
+    func movePage(_ page: AnyHashable, direction: SimplePageReorderDirection, revision: AnyHashable?) -> Bool {
+        guard self.revision == revision, movement == nil, configuration.allowsReordering,
+              let current = pages.firstIndex(where: { AnyHashable($0) == page }), canReorder(pages[current]),
+              pages.indices.contains(current + direction.rawValue) else { return false }
+        let initial = pages
+        let generation = applyGeneration
+        var proposed = initial
+        proposed.swapAt(current, current + direction.rawValue)
+        guard onReorder(initial, proposed) else { return false }
+        if applyGeneration == generation { pages = proposed }
+        applySnapshot(accessibilityFocus: self.revision == revision ? initial[current] : nil)
+        return true
     }
 }
 
