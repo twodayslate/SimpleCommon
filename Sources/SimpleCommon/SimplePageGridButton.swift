@@ -18,6 +18,18 @@ public struct SimplePageGridButton<Label: View>: View {
     }
 
     public var body: some View {
+        #if canImport(UIKit) && !os(tvOS) && !os(watchOS)
+        if #available(iOS 16.0, macCatalyst 16.0, *) {
+            button.pageGridReorderActions()
+        } else {
+            button
+        }
+        #else
+        button
+        #endif
+    }
+
+    private var button: some View {
         Button(action: action) {
             label
                 .frame(maxWidth: .infinity, alignment: .leading)

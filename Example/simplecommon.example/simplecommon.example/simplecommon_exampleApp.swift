@@ -11,7 +11,11 @@ import SwiftUI
 struct simplecommon_exampleApp: App {
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            if ProcessInfo.processInfo.arguments.contains("--pages-integration") {
+                NavigationStack { PagesIntegrationView() }
+            } else {
+                ContentView()
+            }
         }
     }
 }

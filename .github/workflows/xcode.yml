@@ -44,3 +44,22 @@ jobs:
       env:
         TEST_DESTINATION: ${{ steps.destination.outputs.destination }}
       run: xcodebuild test -scheme SimpleCommon -destination "$TEST_DESTINATION"
+    - name: Test Pages integration
+      if: matrix.destination == 'platform=iOS Simulator'
+      env:
+        TEST_DESTINATION: ${{ steps.destination.outputs.destination }}
+      run: |
+        xcodebuild test \
+          -project Example/simplecommon.example/simplecommon.example.xcodeproj \
+          -scheme SimpleCommonPages \
+          -destination "$TEST_DESTINATION" \
+          -resultBundlePath PagesIntegration.xcresult \
+          -parallel-testing-enabled NO \
+          CODE_SIGNING_ALLOWED=NO
+    - name: Upload Pages integration results
+      if: always() && matrix.destination == 'platform=iOS Simulator'
+      uses: actions/upload-artifact@v4
+      with:
+        name: Pages-integration-results
+        path: PagesIntegration.xcresult
+        if-no-files-found: ignore

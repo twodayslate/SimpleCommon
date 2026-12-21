@@ -147,7 +147,12 @@ import UIKit
             if configuration.groupsCardAccessibility && !environment.isEnabled {
                 cell.accessibilityTraits.insert(.notEnabled)
             }
-            controller?.host(card, id: page, environment: environment, in: cell)
+            var cardEnvironment = environment
+            cardEnvironment.simplePageReorderContext = controller?.grid.reorderContext(for: page)
+            // Start each hosted card with an explicit unhandled value. A reused
+            // hosting graph must not retain the previous control's nested marker.
+            cardEnvironment.simplePageReorderActionsHandled = nil
+            controller?.host(card, id: page, environment: cardEnvironment, in: cell)
         }
         grid.pageAccessibilityLabel = label
         grid.pageAccessibilityIdentifier = identifier
@@ -247,9 +252,25 @@ private struct SimplePageHostedCard<ID: Hashable, Card: View>: View {
     let environment: EnvironmentValues
 
     var body: some View {
+        let context = environment.simplePageReorderContext
         // Evaluate within a SwiftUI body so captured State/observable reads register
         // with this hosting graph, even when the parent representable is unchanged.
-        card(id).environment(\.self, environment).id(id)
+        card(id).environment(\.self, environment)
+            .transformPreference(SimplePageReorderActionsPreferenceKey.self) { actions in
+                // Keep an explicit false value when the last opted-in control is
+                // removed, so switching back to plain content reports that change.
+                if let context, actions[ObjectIdentifier(context)] == nil {
+                    actions[ObjectIdentifier(context)] = false
+                }
+            }
+            .onPreferenceChange(SimplePageReorderActionsPreferenceKey.self) { actions in
+                guard let context else { return }
+                let usesActions = actions[ObjectIdentifier(context)] ?? false
+                DispatchQueue.main.async { [weak context] in
+                    context?.setUsesSwiftUIReorderActions(usesActions)
+                }
+            }
+            .id(id)
     }
 }
 #endif
