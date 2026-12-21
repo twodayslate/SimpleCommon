@@ -55,7 +55,7 @@ public struct SimplePageGridConfiguration {
     private var applyGeneration: UInt = 0
     private var snapshotGeneration: UInt = 0
     private var reorderContexts: [ID: SimplePageReorderContext] = [:]
-    private var pendingAccessibilityFocus: ID?
+    private var pendingAccessibilityFocus: (page: ID, revision: AnyHashable?)?
     private var accessibilityUpdate: (page: ID, revision: AnyHashable?)?
 
     public init(configuration: SimplePageGridConfiguration = .init()) {
@@ -224,7 +224,7 @@ public struct SimplePageGridConfiguration {
                 guard let self, self.snapshotGeneration == generation,
                       self.revision == update.revision else { return }
                 self.accessibilityUpdate = nil
-                guard let path = self.dataSource.indexPath(for: update.page) else { return }
+                guard self.window != nil, let path = self.dataSource.indexPath(for: update.page) else { return }
                 self.collectionView.layoutIfNeeded()
                 let cell = self.collectionView.cellForItem(at: path)
                 UIAccessibility.post(notification: .layoutChanged, argument: cell?.isAccessibilityElement == true ? cell : nil)
@@ -338,7 +338,9 @@ public struct SimplePageGridConfiguration {
         let movedRevision = revision
         if allowed && onReorder(initial, proposed) {
             if applyGeneration == generation { pages = proposed }
-            if initial != proposed && revision == movedRevision { pendingAccessibilityFocus = movedPage }
+            if initial != proposed, revision == movedRevision, let movedPage {
+                pendingAccessibilityFocus = (movedPage, movedRevision)
+            }
         }
         pendingApply = true
         // UIKit must finish its data source transaction before restoring/reconfiguring cells.
@@ -350,7 +352,7 @@ public struct SimplePageGridConfiguration {
         movement = nil
         if pendingApply {
             pendingApply = false
-            let focus = pendingAccessibilityFocus
+            let focus = pendingAccessibilityFocus.flatMap { $0.revision == revision ? $0.page : nil }
             pendingAccessibilityFocus = nil
             applySnapshot(accessibilityFocus: focus)
         }
