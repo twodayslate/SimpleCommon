@@ -2,6 +2,46 @@ import SimpleCommon
 import SwiftUI
 import UIKit
 
+/// Exercises the grid inside an ordinary app-owned TabView and NavigationStack.
+@available(iOS 18.0, *)
+struct PagesTabNavigationDemo: View {
+    @State private var selection = "pages"
+    @State private var path: [Int] = []
+
+    var body: some View {
+        TabView(selection: $selection) {
+            Tab("Pages", systemImage: "square.grid.2x2", value: "pages") {
+                NavigationStack(path: $path) {
+                    SimplePageGrid(Array(0..<60)) { page in
+                        NavigationLink(value: page) {
+                            SimplePageCard {
+                                Image(systemName: "doc")
+                            } title: {
+                                Text("Page \(page)")
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("tab-page-\(page)")
+                    }
+                    .navigationTitle("Pages")
+                    .navigationDestination(for: Int.self) { page in
+                        Text("Page \(page) detail")
+                            .accessibilityIdentifier("tab-page-detail")
+                            .navigationTitle("Detail")
+                    }
+                }
+            }
+
+            Tab("Other", systemImage: "list.bullet", value: "other") {
+                NavigationStack {
+                    Text("Other tab")
+                        .navigationTitle("Other")
+                }
+            }
+        }
+    }
+}
+
 enum PagesDemoWorkspace: String, CaseIterable, Identifiable {
     case personal = "Personal"
     case work = "Work"

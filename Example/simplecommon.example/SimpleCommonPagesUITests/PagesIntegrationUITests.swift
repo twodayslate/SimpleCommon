@@ -71,6 +71,51 @@ import XCTest
         add(attachment)
     }
 
+    private func openTabNavigationDemo() throws {
+        if #unavailable(iOS 18.0) { throw XCTSkip("Native tab scroll-to-top requires iOS 18") }
+        app.terminate()
+        app.launchArguments = ["--pages-tab-navigation", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        XCTAssertTrue(app.buttons["tab-page-0"].waitForExistence(timeout: 10))
+    }
+
+    func testSelectedPagesTabScrollsGridToTopWithoutResettingOnTabSwitch() throws {
+        try openTabNavigationDemo()
+        let first = app.buttons["tab-page-0"]
+        let bar = app.navigationBars["Pages"]
+        let initialGap = first.frame.minY - bar.frame.maxY
+        app.collectionViews.firstMatch.swipeUp()
+        app.collectionViews.firstMatch.swipeUp()
+        XCTAssertFalse(first.isHittable, "The grid must be scrolled away from its first card.")
+
+        app.tabBars.buttons["Other"].tap()
+        app.tabBars.buttons["Pages"].tap()
+        XCTAssertFalse(first.isHittable, "Switching tabs must retain the grid's scroll position.")
+
+        app.tabBars.buttons["Pages"].tap()
+        let atTop = NSPredicate { _, _ in
+            // Native reselection may collapse the large title. The first card
+            // must return to the content edge beneath the current bar.
+            first.exists && first.isHittable && abs(first.frame.minY - bar.frame.maxY - initialGap) < 2
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atTop, object: nil)], timeout: 5), .completed,
+                       "Expected gap \(initialGap), first card \(first.frame), navigation bar \(bar.frame)")
+        attach("Selected Pages tab returned grid to top")
+    }
+
+    func testSelectedPagesTabPopsItsNavigationStackToRoot() throws {
+        try openTabNavigationDemo()
+        app.buttons["tab-page-0"].tap()
+        let detail = app.staticTexts["tab-page-detail"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 5))
+        app.tabBars.buttons["Other"].tap()
+        app.tabBars.buttons["Pages"].tap()
+        XCTAssertTrue(detail.exists, "Switching tabs must preserve the pushed destination.")
+        app.tabBars.buttons["Pages"].tap()
+        XCTAssertTrue(app.buttons["tab-page-0"].waitForExistence(timeout: 5))
+        XCTAssertFalse(detail.exists)
+    }
+
     func testRealHandleDragPersistsAndCardsRemainSelectable() {
         drag("calculator", before: "calendar")
         let moved = ["calculator"] + initial.dropLast()
