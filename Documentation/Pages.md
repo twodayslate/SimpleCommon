@@ -381,6 +381,19 @@ selectedTab = layout.resolvedSelection(selectedTab, including: available.contain
 The app owns TabView/NavigationStack state, sheets, pushed destinations, and the action
 for opening a page that is absent from tab navigation. A grid-only page remains openable.
 
+### Tapping the selected tab
+
+Keep each tab's navigation in a native `NavigationStack`. On iOS 18 and later,
+`TabView` supplies the standard selected-tab behavior: tapping the current tab
+returns a pushed stack to its root, or scrolls its root content to the top.
+`SimplePageGrid` participates in that native scrolling behavior automatically;
+no modifier or tab-selection callback is needed. Switching away and back retains
+the grid's scroll position and the tab's navigation stack.
+
+SimpleCommon leaves the tab bar delegate and app navigation state alone. Apps can
+retain intentional overrides, such as returning a calendar to Today, and remain
+responsible for protecting unsaved edits when handling navigation themselves.
+
 ## Persistence and migration
 
 For new storage, encode `layout.snapshot` with JSONEncoder, and restore with
