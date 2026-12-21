@@ -28,6 +28,7 @@ struct SimplePageReorderAction: Identifiable, Equatable {
 
 @MainActor protocol SimplePageReorderHandling: AnyObject {
     func movePage(_ page: AnyHashable, direction: SimplePageReorderDirection, revision: AnyHashable?) -> Bool
+    func reorderActionsChanged(for context: SimplePageReorderContext)
 }
 
 /// A stable per-card reference keeps environment comparison independent of closures.
@@ -36,6 +37,7 @@ struct SimplePageReorderAction: Identifiable, Equatable {
     @Published private(set) var actions: [SimplePageReorderAction]
     let page: AnyHashable
     let revision: AnyHashable?
+    private(set) var usesSwiftUIReorderActions = false
     private weak var handler: SimplePageReorderHandling?
     private var pendingActions: [SimplePageReorderAction]?
     private var updateScheduled = false
@@ -65,6 +67,12 @@ struct SimplePageReorderAction: Identifiable, Equatable {
         update([])
     }
 
+    func setUsesSwiftUIReorderActions(_ usesActions: Bool) {
+        guard usesSwiftUIReorderActions != usesActions else { return }
+        usesSwiftUIReorderActions = usesActions
+        handler?.reorderActionsChanged(for: self)
+    }
+
     @discardableResult func perform(_ direction: SimplePageReorderDirection) -> Bool {
         handler?.movePage(page, direction: direction, revision: revision) ?? false
     }
@@ -75,7 +83,16 @@ private struct SimplePageReorderContextKey: EnvironmentKey {
 }
 
 private struct SimplePageReorderActionsHandledKey: EnvironmentKey {
-    static let defaultValue = false
+    static let defaultValue: SimplePageReorderContext? = nil
+}
+
+/// Each hosted card reports adoption independently, including when its scope changes.
+struct SimplePageReorderActionsPreferenceKey: PreferenceKey {
+    static let defaultValue: [ObjectIdentifier: Bool] = [:]
+
+    static func reduce(value: inout [ObjectIdentifier: Bool], nextValue: () -> [ObjectIdentifier: Bool]) {
+        value.merge(nextValue(), uniquingKeysWith: { $0 || $1 })
+    }
 }
 
 extension EnvironmentValues {
@@ -84,7 +101,7 @@ extension EnvironmentValues {
         set { self[SimplePageReorderContextKey.self] = newValue }
     }
 
-    fileprivate var simplePageReorderActionsHandled: Bool {
+    fileprivate var simplePageReorderActionsHandled: SimplePageReorderContext? {
         get { self[SimplePageReorderActionsHandledKey.self] }
         set { self[SimplePageReorderActionsHandledKey.self] = newValue }
     }
@@ -96,9 +113,10 @@ private struct SimplePageReorderActionsModifier: ViewModifier {
     @Environment(\.simplePageReorderActionsHandled) private var handled
 
     @ViewBuilder func body(content: Content) -> some View {
-        if let context, !handled {
+        if let context, context !== handled {
             content.modifier(SimplePageObservedReorderActions(context: context))
-                .environment(\.simplePageReorderActionsHandled, true)
+                .environment(\.simplePageReorderActionsHandled, context)
+                .preference(key: SimplePageReorderActionsPreferenceKey.self, value: [ObjectIdentifier(context): true])
         } else {
             content
         }

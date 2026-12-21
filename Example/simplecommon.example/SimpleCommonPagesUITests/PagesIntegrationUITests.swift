@@ -86,7 +86,7 @@ import XCTest
     }
 
     func testCustomAndWholeCardSelection() {
-        for style in ["Custom controls", "Whole card", "Buttons"] {
+        for style in ["Custom controls", "Plain controls", "Whole card", "Buttons"] {
             chooseStyle(style)
             card("documents").tap()
             XCTAssertTrue(app.alerts["Opened Documents"].waitForExistence(timeout: 5))
@@ -157,6 +157,10 @@ import XCTest
 
     func testCustomControlVoiceOverActionsAfterRealDrag() throws {
         try checkVoiceOverActionAfterDrag(style: "Custom controls")
+    }
+
+    func testPlainControlVoiceOverActionsAfterRealDrag() throws {
+        try checkVoiceOverActionAfterDrag(style: "Plain controls")
     }
 
     func testWholeCardVoiceOverActionsAfterRealDrag() throws {

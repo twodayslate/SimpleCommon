@@ -137,7 +137,6 @@ import UIKit
         guard let controller = controller as? SimplePageGridHostingController<ID, Card> else { return }
         controller.loadViewIfNeeded()
         let grid = controller.grid
-        if #available(iOS 16.0, macCatalyst 16.0, *) { grid.usesSwiftUIReorderActions = true }
         let environment = context.environment
         var configuration = configuration
         configuration.allowsReordering = configuration.allowsReordering && reorder != nil && environment.isEnabled
@@ -250,9 +249,25 @@ private struct SimplePageHostedCard<ID: Hashable, Card: View>: View {
     let environment: EnvironmentValues
 
     var body: some View {
+        let context = environment.simplePageReorderContext
         // Evaluate within a SwiftUI body so captured State/observable reads register
         // with this hosting graph, even when the parent representable is unchanged.
-        card(id).environment(\.self, environment).id(id)
+        card(id).environment(\.self, environment)
+            .transformPreference(SimplePageReorderActionsPreferenceKey.self) { actions in
+                // Keep an explicit false value when the last opted-in control is
+                // removed, so switching back to plain content reports that change.
+                if let context, actions[ObjectIdentifier(context)] == nil {
+                    actions[ObjectIdentifier(context)] = false
+                }
+            }
+            .onPreferenceChange(SimplePageReorderActionsPreferenceKey.self) { actions in
+                guard let context else { return }
+                let usesActions = actions[ObjectIdentifier(context)] ?? false
+                DispatchQueue.main.async { [weak context] in
+                    context?.setUsesSwiftUIReorderActions(usesActions)
+                }
+            }
+            .id(id)
     }
 }
 #endif

@@ -11,6 +11,7 @@ enum PagesDemoWorkspace: String, CaseIterable, Identifiable {
 enum PagesDemoCardStyle: String, CaseIterable, Identifiable {
     case button = "Buttons"
     case custom = "Custom controls"
+    case plain = "Plain controls"
     case wholeCard = "Whole card"
     var id: Self { self }
 }
@@ -178,6 +179,11 @@ private struct PagesDemoCard: View {
             .pageGridReorderActions()
             .accessibilityAction(named: Text("Open page"), action)
             .accessibilityIdentifier("launch-page-\(page)")
+        case .plain:
+            Button(action: action) { PagesDemoCardContent(page: page, count: count) }
+                .buttonStyle(.plain)
+                .accessibilityAction(named: Text("Open page"), action)
+                .accessibilityIdentifier("launch-page-\(page)")
         case .wholeCard:
             PagesDemoCardContent(page: page, count: count)
         }

@@ -461,6 +461,84 @@ import UIKit
         XCTAssertEqual(probe.values["a"]?.identity, identity)
     }
 
+    func testSwiftUIReorderFallbackFollowsEachCardsOptInAndScope() async throws {
+        guard #available(iOS 16.0, macCatalyst 16.0, *) else { throw XCTSkip("Direct SwiftUI actions require iOS 16") }
+        var pages = ["a", "b", "c"]
+        func root(_ directActions: Bool, scope: String) -> some View {
+            SimplePageGrid(Binding(get: { pages }, set: { pages = $0 })) { page in
+                if page == "a" && directActions {
+                    SimplePageGridButton(page, systemImage: "star", action: {})
+                        .pageGridReorderActions()
+                } else if page == "c" {
+                    NavigationLink(destination: Text(page)) { Text(page) }
+                } else {
+                    Button(page, action: {})
+                }
+            }
+            .pageGridRevision(scope)
+        }
+        let host = UIHostingController(rootView: root(true, scope: "one"))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        for (directActions, scope) in [(true, "one"), (false, "one"), (true, "one"), (true, "two")] {
+            host.rootView = root(directActions, scope: scope)
+            await settle(grid)
+            for (index, page) in pages.enumerated() {
+                let direct = page == "a" && directActions
+                let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: index, section: 0)))
+                XCTAssertEqual(grid.reorderContext(for: page).usesSwiftUIReorderActions, direct, "\(page) direct=\(directActions) scope=\(scope)")
+                XCTAssertEqual(cell.accessibilityCustomActions?.isEmpty ?? true, direct,
+                               "Only the opted-in card should suppress inherited actions")
+            }
+        }
+        let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)))
+        let earlier = try XCTUnwrap(cell.accessibilityCustomActions?.first)
+        XCTAssertTrue(earlier.actionHandler?(earlier) ?? false)
+        XCTAssertEqual(pages, ["b", "a", "c"], "A plain Button must retain a working inherited move action")
+    }
+
+    func testOverlappingAnimatedSnapshotsInvalidateRemovedReorderContexts() async throws {
+        var configuration = SimplePageGridConfiguration()
+        configuration.groupsCardAccessibility = false
+        let grid = SimplePageGridView<String>(configuration: configuration)
+        grid.apply(["a", "b"], revision: "one")
+        grid.onReorder = { _, _ in true }
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        await settle(grid)
+        let old = grid.reorderContext(for: "a")
+        let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)))
+        let oldNativeAction = try XCTUnwrap(cell.accessibilityCustomActions?.first)
+        grid.apply(["b"], revision: "one", animatingDifferences: true)
+        grid.apply(["a", "b"], revision: "one", animatingDifferences: true)
+        XCTAssertFalse(grid.reorderContext(for: "a") === old)
+        XCTAssertFalse(old.perform(.later), "Removal must invalidate actions before snapshot completion")
+        XCTAssertFalse(oldNativeAction.actionHandler?(oldNativeAction) ?? true)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        await settle(grid)
+        XCTAssertFalse(old.perform(.later))
+        XCTAssertFalse(oldNativeAction.actionHandler?(oldNativeAction) ?? true)
+        XCTAssertEqual(grid.pages, ["a", "b"])
+    }
+
+    func testOverlappingScopeChangesInvalidateOriginalReorderContext() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.apply(["a", "b"], revision: "one")
+        grid.onReorder = { _, _ in true }
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        await settle(grid)
+        let old = grid.reorderContext(for: "a")
+        grid.apply(["a", "b"], revision: "two", animatingDifferences: true)
+        grid.apply(["a", "b"], revision: "one", animatingDifferences: true)
+        XCTAssertFalse(grid.reorderContext(for: "a") === old)
+        XCTAssertFalse(old.perform(.later), "Returning to a revision must not reactivate its old context")
+        XCTAssertEqual(grid.pages, ["a", "b"])
+    }
+
     func testSwiftUIReorderContextRejectsCallbackAndRemovedCard() async throws {
         var configuration = SimplePageGridConfiguration()
         configuration.groupsCardAccessibility = false

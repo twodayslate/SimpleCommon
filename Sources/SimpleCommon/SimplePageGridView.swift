@@ -41,8 +41,6 @@ public struct SimplePageGridConfiguration {
     /// With nil, reserved regions are read from UIKit on iOS 27.1 and later.
     public var reservedRegionProvider: ((UIView) -> [CGRect])? { didSet { setNeedsLayout() } }
     public private(set) var pages: [ID] = []
-    /// The SwiftUI bridge puts actions on controls rather than their container.
-    var usesSwiftUIReorderActions = false
 
     private let gridLayout = SimplePageCollectionLayout()
     private let delegate = SimplePageGridDelegate()
@@ -118,6 +116,7 @@ public struct SimplePageGridConfiguration {
         var seen: Set<ID> = []
         self.pages = pages.filter { seen.insert($0).inserted }
         self.revision = revision
+        invalidateOutdatedReorderContexts()
         applyGeneration &+= 1
         if let configuration {
             applyingConfiguration = true
@@ -241,14 +240,20 @@ public struct SimplePageGridConfiguration {
         return context
     }
 
-    private func synchronizeReorderContexts() {
+    private func invalidateOutdatedReorderContexts() {
+        let currentPages = Set(pages)
         for (page, context) in reorderContexts {
-            if !pages.contains(page) || context.revision != revision {
+            if !currentPages.contains(page) || context.revision != revision {
                 context.invalidate()
                 reorderContexts.removeValue(forKey: page)
-            } else {
-                context.update(swiftUIReorderActions(for: page))
             }
+        }
+    }
+
+    private func synchronizeReorderContexts() {
+        invalidateOutdatedReorderContexts()
+        for (page, context) in reorderContexts {
+            context.update(swiftUIReorderActions(for: page))
         }
     }
 
@@ -274,10 +279,7 @@ public struct SimplePageGridConfiguration {
         cell.accessibilityTraits = .button
         cell.accessibilityLabel = pageAccessibilityLabel(page)
         cell.accessibilityIdentifier = pageAccessibilityIdentifier(page)
-        // Container actions can be inherited by hosted SwiftUI controls and
-        // duplicate their explicit actions. Keep UIKit-only configuration intact.
-        let includesMoves = configuration.groupsCardAccessibility || !usesSwiftUIReorderActions
-        cell.accessibilityCustomActions = (includesMoves ? moveActions(for: page) : []) + additionalAccessibilityActions(page)
+        cell.accessibilityCustomActions = accessibilityActions(for: page)
         configureCell(cell, page)
         if let cell = cell as? SimplePageGridCell {
             cell.minimumHeight = configuration.geometry.minimumCardHeight
@@ -286,11 +288,17 @@ public struct SimplePageGridConfiguration {
         }
     }
 
+    private func accessibilityActions(for page: ID) -> [UIAccessibilityCustomAction] {
+        // Retain inherited actions until this particular card adopts direct ones.
+        let includesMoves = configuration.groupsCardAccessibility || !(reorderContexts[page]?.usesSwiftUIReorderActions ?? false)
+        return (includesMoves ? moveActions(for: page) : []) + additionalAccessibilityActions(page)
+    }
+
     private func moveActions(for page: ID) -> [UIAccessibilityCustomAction] {
-        let revision = self.revision
+        let context = reorderContext(for: page)
         return reorderActions(for: page).map { action in
-            UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
-                self?.movePage(AnyHashable(page), direction: action.direction, revision: revision) ?? false
+            UIAccessibilityCustomAction(name: action.title) { _ in
+                context.perform(action.direction)
             }
         }
     }
@@ -360,6 +368,15 @@ public struct SimplePageGridConfiguration {
 }
 
 extension SimplePageGridView: SimplePageReorderHandling {
+    func reorderActionsChanged(for context: SimplePageReorderContext) {
+        guard context.revision == revision,
+              let page = pages.first(where: { AnyHashable($0) == context.page }),
+              reorderContexts[page] === context,
+              let path = dataSource.indexPath(for: page),
+              let cell = collectionView.cellForItem(at: path) else { return }
+        cell.accessibilityCustomActions = accessibilityActions(for: page)
+    }
+
     func movePage(_ page: AnyHashable, direction: SimplePageReorderDirection, revision: AnyHashable?) -> Bool {
         guard self.revision == revision, movement == nil, configuration.allowsReordering,
               let current = pages.firstIndex(where: { AnyHashable($0) == page }), canReorder(pages[current]),

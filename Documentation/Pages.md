@@ -142,8 +142,11 @@ respected. Existing app-defined accessibility actions remain usable. Apply the
 modifier once to the primary control rather than every child in its label. Applying
 it to `SimplePageGridButton` is harmless: the button avoids adding duplicates.
 Outside a grid it adds no actions. Whole-card selection uses the UIKit cell's actions
-instead of duplicating them on hosted SwiftUI controls. Apps supporting iOS 15 can
-continue supplying their own SwiftUI `.accessibilityAction` modifiers there.
+instead of duplicating them on hosted SwiftUI controls. Cards without the modifier
+retain the UIKit cell's inherited reorder actions, including ordinary `Button` and
+`NavigationLink` cards. Adoption is tracked per card and scope, so mixed grids and
+switching between control styles preserve actions without duplicates. Apps supporting
+iOS 15 can continue supplying their own SwiftUI `.accessibilityAction` modifiers there.
 
 The grid content builder accepts any SwiftUI view, including `Button`, `NavigationLink`,
 custom backgrounds, controls, and `.contextMenu`. SwiftUI content owns its accessibility
@@ -456,7 +459,8 @@ The Codable snapshot has no such delimiter restriction.
   their current app features.
 
 The example app includes both UIKit and SwiftUI launchers. Its Pages integration
-screen switches between shared buttons, custom controls, and whole-card selection;
+screen switches between shared buttons, opted-in custom controls, plain controls,
+and whole-card selection;
 persists independent Personal/Work layouts; and exposes grid/tab menus and settings
 with screen-owned editing. These package changes do not migrate any consuming
 app automatically; each migration must run that app's native navigation, lifecycle,
@@ -506,7 +510,8 @@ xcodebuild test \
 
 The UI suite performs real handle and settings-row drags, relaunches to check saved
 order, switches scopes, tests selection and independent placement, and checks
-VoiceOver actions on shared buttons, custom controls, and native cells after dragging.
+VoiceOver actions on shared buttons, opted-in and plain custom controls, and native
+cells after dragging.
 These UI tests inspect action-rotor labels; renderer tests invoke the action handlers
 and verify accepted/rejected commits. End-to-end VoiceOver custom-action activation
 still needs a manual device pass: synthesized simulator activation did not reach the
