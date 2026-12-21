@@ -483,9 +483,30 @@ import UIKit
         defer { window.isHidden = true }
         host.view.layoutIfNeeded()
         let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
-        for (directActions, scope) in [(true, "one"), (false, "one"), (true, "one"), (true, "two")] {
+        for (directActions, scope) in [(true, "one"), (false, "one"), (true, "one"),
+                                       (true, "two"), (false, "two"), (true, "two")] {
             host.rootView = root(directActions, scope: scope)
-            await settle(grid)
+            // Preference delivery and adoption each schedule work asynchronously.
+            // Wait for this scope's complete state rather than a fixed layout delay.
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            var actionsInstalled = false
+            repeat {
+                host.view.layoutIfNeeded()
+                grid.setNeedsLayout(); grid.layoutIfNeeded(); grid.collectionView.layoutIfNeeded()
+                actionsInstalled = pages.enumerated().allSatisfy { index, page in
+                    let direct = page == "a" && directActions
+                    let context = grid.reorderContext(for: page)
+                    guard context.revision == AnyHashable(scope),
+                          context.usesSwiftUIReorderActions == direct,
+                          let cell = grid.collectionView.cellForItem(at: IndexPath(item: index, section: 0)) else {
+                        return false
+                    }
+                    return (cell.accessibilityCustomActions?.isEmpty ?? true) == direct
+                }
+                if actionsInstalled { break }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            } while ProcessInfo.processInfo.systemUptime < deadline
+            XCTAssertTrue(actionsInstalled, "Timed out waiting for reorder actions: direct=\(directActions) scope=\(scope)")
             for (index, page) in pages.enumerated() {
                 let direct = page == "a" && directActions
                 let cell = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: index, section: 0)))

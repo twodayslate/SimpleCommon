@@ -149,6 +149,9 @@ import UIKit
             }
             var cardEnvironment = environment
             cardEnvironment.simplePageReorderContext = controller?.grid.reorderContext(for: page)
+            // Start each hosted card with an explicit unhandled value. A reused
+            // hosting graph must not retain the previous control's nested marker.
+            cardEnvironment.simplePageReorderActionsHandled = nil
             controller?.host(card, id: page, environment: cardEnvironment, in: cell)
         }
         grid.pageAccessibilityLabel = label

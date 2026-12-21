@@ -101,7 +101,7 @@ extension EnvironmentValues {
         set { self[SimplePageReorderContextKey.self] = newValue }
     }
 
-    fileprivate var simplePageReorderActionsHandled: SimplePageReorderContext? {
+    var simplePageReorderActionsHandled: SimplePageReorderContext? {
         get { self[SimplePageReorderActionsHandledKey.self] }
         set { self[SimplePageReorderActionsHandledKey.self] = newValue }
     }
