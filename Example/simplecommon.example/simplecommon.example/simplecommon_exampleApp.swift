@@ -11,7 +11,9 @@ import SwiftUI
 struct simplecommon_exampleApp: App {
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--pages-integration") {
+            if #available(iOS 18.0, *), ProcessInfo.processInfo.arguments.contains("--pages-tab-navigation") {
+                PagesTabNavigationDemo()
+            } else if ProcessInfo.processInfo.arguments.contains("--pages-integration") {
                 NavigationStack { PagesIntegrationView() }
             } else {
                 ContentView()
