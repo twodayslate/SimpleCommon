@@ -1,0 +1,450 @@
+#if canImport(UIKit) && !os(tvOS) && !os(watchOS)
+import UIKit
+
+public struct SimplePageGridConfiguration {
+    public var geometry = SimplePageGridGeometry()
+    public var backgroundColor: UIColor = .systemGroupedBackground
+    public var cardBackgroundColor: UIColor = .secondarySystemGroupedBackground
+    public var cornerRadius: CGFloat = 20
+    public var handleSize: CGFloat = 44
+    public var allowsReordering = true
+    public var showsReorderHandle = true
+    /// False preserves accessibility for controls inside a custom card.
+    public var groupsCardAccessibility = true
+    public var adaptsToReservedRegions = true
+    public var moveEarlierLabel: String
+    public var moveLaterLabel: String
+
+    public init() {
+        moveEarlierLabel = String(localized: "Move Earlier", bundle: .module)
+        moveLaterLabel = String(localized: "Move Later", bundle: .module)
+    }
+}
+
+/// A UIKit page launcher with local, handle-driven reordering. No drag payload or
+/// Info.plist type declaration is required. The app owns page metadata and navigation.
+@MainActor public final class SimplePageGridView<ID: Hashable>: UIView {
+    public let collectionView: UICollectionView
+    public var configuration: SimplePageGridConfiguration { didSet { if !applyingConfiguration { refresh() } } }
+    /// Called for new cells and content-only updates, even when identities did not change.
+    public var configureCell: (UICollectionViewCell, ID) -> Void = { _, _ in }
+    public var pageAccessibilityLabel: (ID) -> String = { String(describing: $0) }
+    public var pageAccessibilityIdentifier: (ID) -> String? = { _ in nil }
+    public var additionalAccessibilityActions: (ID) -> [UIAccessibilityCustomAction] = { _ in [] }
+    public var contextMenu: (ID) -> UIMenu? = { _ in nil }
+    public var onSelect: (ID) -> Void = { _ in }
+    public var canReorder: (ID) -> Bool = { _ in true }
+    /// Persist atomically and return true to accept. False restores the latest applied order.
+    /// The arguments are the initial and proposed displayed orders, respectively.
+    public var onReorder: ([ID], [ID]) -> Bool = { _, _ in false }
+    /// Optional viewport-local exclusions for custom surfaces or deterministic previews.
+    /// With nil, reserved regions are read from UIKit on iOS 27.1 and later.
+    public var reservedRegionProvider: ((UIView) -> [CGRect])? { didSet { setNeedsLayout() } }
+    public private(set) var pages: [ID] = []
+
+    private let gridLayout = SimplePageCollectionLayout()
+    private let delegate = SimplePageGridDelegate()
+    private var dataSource: UICollectionViewDiffableDataSource<Int, ID>!
+    private var revision: AnyHashable?
+    private var movementStart: (page: ID, point: CGPoint, revision: AnyHashable?)?
+    private var movement: (page: ID, initial: [ID], revision: AnyHashable?, offset: CGPoint)?
+    private var pendingApply = false
+    private var applyingConfiguration = false
+    private var applyGeneration: UInt = 0
+
+    public init(configuration: SimplePageGridConfiguration = .init()) {
+        self.configuration = configuration
+        collectionView = UICollectionView(frame: .zero, collectionViewLayout: gridLayout)
+        super.init(frame: .zero)
+        addSubview(collectionView)
+        collectionView.backgroundColor = configuration.backgroundColor
+        collectionView.alwaysBounceVertical = true
+        collectionView.dragInteractionEnabled = false
+        collectionView.delegate = delegate
+        collectionView.register(SimplePageGridCell.self, forCellWithReuseIdentifier: "SimplePageGridCell")
+        dataSource = UICollectionViewDiffableDataSource<Int, ID>(collectionView: collectionView) { [weak self] view, path, page in
+            let cell = view.dequeueReusableCell(withReuseIdentifier: "SimplePageGridCell", for: path)
+            self?.configure(cell, for: page)
+            return cell
+        }
+        dataSource.reorderingHandlers.canReorderItem = { [weak self] page in
+            guard let self else { return false }
+            return self.configuration.allowsReordering && self.canReorder(page)
+        }
+        dataSource.reorderingHandlers.didReorder = { [weak self] transaction in
+            self?.finishReorder(initial: transaction.initialSnapshot.itemIdentifiers,
+                                proposed: transaction.finalSnapshot.itemIdentifiers)
+        }
+        delegate.select = { [weak self] path in
+            guard let self, let page = self.dataSource.itemIdentifier(for: path) else { return }
+            self.onSelect(page)
+        }
+        delegate.menu = { [weak self] paths, point in
+            guard let self, !self.isOnHandle(point), paths.count == 1,
+                  let path = paths.first, let page = self.dataSource.itemIdentifier(for: path),
+                  let menu = self.contextMenu(page) else { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
+        }
+        delegate.acceptTouch = { [weak self] touch in
+            guard let self, self.configuration.allowsReordering else { return false }
+            let point = touch.location(in: self.collectionView)
+            guard let path = self.collectionView.indexPathForItem(at: point),
+                  let page = self.dataSource.itemIdentifier(for: path), self.canReorder(page) else { return false }
+            guard !self.configuration.showsReorderHandle || self.isOnHandle(point) else { return false }
+            self.movementStart = (page, point, self.revision)
+            return true
+        }
+        delegate.move = { [weak self] gesture in self?.move(gesture) }
+        delegate.insetsChanged = { [weak self] in self?.setNeedsLayout() }
+        let gesture = UILongPressGestureRecognizer(target: delegate, action: #selector(SimplePageGridDelegate.handleMove(_:)))
+        gesture.minimumPressDuration = configuration.showsReorderHandle ? 0 : 0.3
+        gesture.delegate = delegate
+        collectionView.addGestureRecognizer(gesture)
+        collectionView.panGestureRecognizer.require(toFail: gesture)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    /// `revision` distinguishes scopes such as accounts or pairings, even when IDs coincide.
+    /// Content refreshes are deferred during a native movement transaction.
+    public func apply(_ pages: [ID], revision: AnyHashable? = nil,
+                      configuration: SimplePageGridConfiguration? = nil, animatingDifferences: Bool = false) {
+        var seen: Set<ID> = []
+        self.pages = pages.filter { seen.insert($0).inserted }
+        self.revision = revision
+        applyGeneration &+= 1
+        if let configuration {
+            applyingConfiguration = true
+            self.configuration = configuration
+            applyingConfiguration = false
+            updateAppearance()
+        }
+        if movement != nil { pendingApply = true; return }
+        applySnapshot(animatingDifferences: animatingDifferences)
+    }
+
+    public func refresh() {
+        updateAppearance()
+        apply(pages, revision: revision)
+    }
+
+    func updateCardHeight(_ height: CGFloat, for cell: SimplePageGridCell) {
+        guard height.isFinite, let path = collectionView.indexPath(for: cell) else { return }
+        if movement != nil { pendingApply = true; return }
+        gridLayout.updateHeight(max(cell.minimumHeight, ceil(height)), at: path)
+    }
+
+    private func updateAppearance() {
+        collectionView.backgroundColor = configuration.backgroundColor
+        for gesture in collectionView.gestureRecognizers ?? [] {
+            if let press = gesture as? UILongPressGestureRecognizer, press.delegate === delegate {
+                press.minimumPressDuration = configuration.showsReorderHandle ? 0 : 0.3
+            }
+        }
+        setNeedsLayout()
+    }
+
+    public override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let previousSize = collectionView.bounds.size
+        let anchor = collectionView.indexPathsForVisibleItems.sorted().first.flatMap { path -> (ID, CGFloat)? in
+            guard let id = dataSource.itemIdentifier(for: path),
+                  let attributes = collectionView.layoutAttributesForItem(at: path) else { return nil }
+            return (id, attributes.frame.minY - collectionView.contentOffset.y)
+        }
+        collectionView.frame = bounds
+        var geometry = configuration.geometry
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let adjusted = collectionView.adjustedContentInset
+        let explicit = collectionView.contentInset
+        // Automatic adjustment may cover only the scrolling axis. Apply the safe
+        // area that UIKit has not already included, while retaining explicit insets.
+        let left = max(0, safeAreaInsets.left - (adjusted.left - explicit.left))
+        let right = max(0, safeAreaInsets.right - (adjusted.right - explicit.right))
+        geometry.insets.leading += rtl ? right : left
+        geometry.insets.trailing += rtl ? left : right
+        geometry.insets.top += max(0, safeAreaInsets.top - (adjusted.top - explicit.top))
+        geometry.insets.bottom += max(0, safeAreaInsets.bottom - (adjusted.bottom - explicit.bottom))
+        geometry.minimumCardHeight = UIFontMetrics(forTextStyle: .headline)
+            .scaledValue(for: geometry.minimumCardHeight, compatibleWith: traitCollection)
+        var regions: [CGRect] = []
+        if configuration.adaptsToReservedRegions {
+            if let provider = reservedRegionProvider { regions = provider(self) }
+            else {
+                #if compiler(>=6.4)
+                if #available(iOS 27.1, *) {
+                    regions = (reservedRegions(kind: .division) + reservedRegions(kind: .occlusion)).map(\.frame)
+                }
+                #endif
+            }
+        }
+        let changed = gridLayout.update(geometry: geometry, regions: regions, viewportInsets: adjusted, rightToLeft: rtl,
+                                        accessibility: traitCollection.preferredContentSizeCategory.isAccessibilityCategory)
+        if changed || previousSize != bounds.size {
+            if movement != nil { collectionView.cancelInteractiveMovement(); finishMovement() }
+            collectionView.layoutIfNeeded()
+            if let (id, offset) = anchor, let path = dataSource.indexPath(for: id),
+               let attributes = collectionView.layoutAttributesForItem(at: path) {
+                let minimum = -collectionView.adjustedContentInset.top
+                let maximum = max(minimum, collectionView.contentSize.height - collectionView.bounds.height + collectionView.adjustedContentInset.bottom)
+                collectionView.contentOffset.y = min(maximum, max(minimum, attributes.frame.minY - offset))
+            }
+        }
+    }
+
+    private func applySnapshot(animatingDifferences: Bool = false) {
+        var snapshot = NSDiffableDataSourceSnapshot<Int, ID>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(pages)
+        let existing = Set(dataSource.snapshot().itemIdentifiers)
+        snapshot.reconfigureItems(pages.filter(existing.contains))
+        gridLayout.resetMeasurements()
+        dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
+    }
+
+    private func configure(_ cell: UICollectionViewCell, for page: ID) {
+        var background = UIBackgroundConfiguration.clear()
+        background.backgroundColor = configuration.cardBackgroundColor
+        background.cornerRadius = max(0, configuration.cornerRadius)
+        cell.backgroundConfiguration = background
+        cell.contentView.accessibilityElementsHidden = configuration.groupsCardAccessibility
+        cell.isAccessibilityElement = configuration.groupsCardAccessibility
+        cell.accessibilityTraits = .button
+        cell.accessibilityLabel = pageAccessibilityLabel(page)
+        cell.accessibilityIdentifier = pageAccessibilityIdentifier(page)
+        cell.accessibilityCustomActions = moveActions(for: page) + additionalAccessibilityActions(page)
+        configureCell(cell, page)
+        if let cell = cell as? SimplePageGridCell {
+            cell.minimumHeight = configuration.geometry.minimumCardHeight
+            cell.updateHandle(size: configuration.handleSize,
+                              visible: configuration.allowsReordering && configuration.showsReorderHandle && canReorder(page))
+        }
+    }
+
+    private func moveActions(for page: ID) -> [UIAccessibilityCustomAction] {
+        guard configuration.allowsReordering, canReorder(page), let index = pages.firstIndex(of: page) else { return [] }
+        let revision = self.revision
+        func action(_ label: String, offset: Int) -> UIAccessibilityCustomAction {
+            UIAccessibilityCustomAction(name: label) { [weak self] _ in
+                guard let self, self.revision == revision, self.configuration.allowsReordering,
+                      let current = self.pages.firstIndex(of: page), self.canReorder(page),
+                      self.pages.indices.contains(current + offset) else { return false }
+                let initial = self.pages
+                let generation = self.applyGeneration
+                var proposed = initial
+                proposed.swapAt(current, current + offset)
+                guard self.onReorder(initial, proposed) else { return false }
+                // A callback may have synchronously applied newer data.
+                if self.applyGeneration == generation { self.pages = proposed }
+                self.applySnapshot()
+                return true
+            }
+        }
+        var actions: [UIAccessibilityCustomAction] = []
+        if index > 0 { actions.append(action(configuration.moveEarlierLabel, offset: -1)) }
+        if index + 1 < pages.count { actions.append(action(configuration.moveLaterLabel, offset: 1)) }
+        return actions
+    }
+
+    private func isOnHandle(_ point: CGPoint) -> Bool {
+        guard configuration.showsReorderHandle,
+              let path = collectionView.indexPathForItem(at: point),
+              let cell = collectionView.cellForItem(at: path) as? SimplePageGridCell else { return false }
+        return cell.handle.frame.contains(cell.contentView.convert(point, from: collectionView)) && !cell.handle.isHidden
+    }
+
+    private func move(_ gesture: UILongPressGestureRecognizer) {
+        let point = gesture.location(in: collectionView)
+        switch gesture.state {
+        case .began:
+            // Recognition may begin after the finger has already crossed into another card.
+            guard let start = movementStart, start.revision == revision,
+                  let path = dataSource.indexPath(for: start.page), canReorder(start.page),
+                  let cell = collectionView.cellForItem(at: path),
+                  collectionView.beginInteractiveMovementForItem(at: path) else { return }
+            let offset = CGPoint(x: cell.center.x - start.point.x, y: cell.center.y - start.point.y)
+            movement = (start.page, pages, revision, offset)
+            collectionView.updateInteractiveMovementTargetPosition(CGPoint(x: point.x + offset.x, y: point.y + offset.y))
+        case .changed, .ended:
+            guard let movement else { return }
+            collectionView.updateInteractiveMovementTargetPosition(CGPoint(x: point.x + movement.offset.x, y: point.y + movement.offset.y))
+            if gesture.state == .ended {
+                collectionView.endInteractiveMovement()
+                DispatchQueue.main.async { [weak self] in self?.finishMovement() }
+            }
+        case .cancelled, .failed:
+            if movement != nil { collectionView.cancelInteractiveMovement() }
+            finishMovement()
+        default: break
+        }
+    }
+
+    private func finishReorder(initial: [ID], proposed: [ID]) {
+        let allowed = movement.map {
+            $0.initial == initial && initial == pages && $0.revision == revision &&
+                configuration.allowsReordering && canReorder($0.page)
+        } ?? false
+        let generation = applyGeneration
+        if allowed && onReorder(initial, proposed) {
+            if applyGeneration == generation { pages = proposed }
+        }
+        pendingApply = true
+        // UIKit must finish its data source transaction before restoring/reconfiguring cells.
+        DispatchQueue.main.async { [weak self] in self?.finishMovement() }
+    }
+
+    private func finishMovement() {
+        movementStart = nil
+        movement = nil
+        if pendingApply { pendingApply = false; applySnapshot() }
+    }
+}
+
+@MainActor final class SimplePageGridDelegate: NSObject, UICollectionViewDelegate, UIGestureRecognizerDelegate {
+    var select: (IndexPath) -> Void = { _ in }
+    var menu: ([IndexPath], CGPoint) -> UIContextMenuConfiguration? = { _, _ in nil }
+    var acceptTouch: (UITouch) -> Bool = { _ in false }
+    var move: (UILongPressGestureRecognizer) -> Void = { _ in }
+    var insetsChanged: () -> Void = {}
+
+    func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) { insetsChanged() }
+    @objc func handleMove(_ gesture: UILongPressGestureRecognizer) { move(gesture) }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool { acceptTouch(touch) }
+    func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: false)
+        select(indexPath)
+    }
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+                        point: CGPoint) -> UIContextMenuConfiguration? { menu(indexPaths, point) }
+    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath,
+                        point: CGPoint) -> UIContextMenuConfiguration? { menu([indexPath], point) }
+}
+
+@MainActor final class SimplePageGridCell: UICollectionViewCell {
+    let handle = UIImageView(image: UIImage(systemName: "line.3.horizontal"))
+    var minimumHeight: CGFloat = 108
+    var embeddedController: UIViewController?
+    var fittingHeight: ((CGFloat) -> CGFloat)?
+    private var handleConstraints: [NSLayoutConstraint] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        handle.contentMode = .center
+        handle.tintColor = .secondaryLabel
+        handle.isAccessibilityElement = false
+        // Keep touches out of embedded controls while the collection's ancestor
+        // gesture recognizer handles movement from this dedicated target.
+        handle.isUserInteractionEnabled = true
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    func updateHandle(size: CGFloat, visible: Bool) {
+        if handle.superview !== contentView {
+            handle.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(handle)
+        }
+        NSLayoutConstraint.deactivate(handleConstraints)
+        let size = size.isFinite ? max(44, size) : 44
+        handleConstraints = [handle.topAnchor.constraint(equalTo: contentView.topAnchor),
+                             handle.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+                             handle.widthAnchor.constraint(equalToConstant: size),
+                             handle.heightAnchor.constraint(equalToConstant: size)]
+        NSLayoutConstraint.activate(handleConstraints)
+        handle.isHidden = !visible
+        contentView.bringSubviewToFront(handle)
+    }
+
+    override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        guard let result = attributes.copy() as? UICollectionViewLayoutAttributes else { return attributes }
+        let size = contentView.systemLayoutSizeFitting(CGSize(width: attributes.size.width, height: 0),
+                                                       withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        result.size.height = max(minimumHeight, ceil(fittingHeight?(attributes.size.width) ?? size.height))
+        return result
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        detachController()
+    }
+
+    func detachController() {
+        embeddedController?.willMove(toParent: nil)
+        embeddedController?.view.removeFromSuperview()
+        embeddedController?.removeFromParent()
+        embeddedController = nil
+        fittingHeight = nil
+    }
+}
+
+@MainActor private final class SimplePageCollectionLayout: UICollectionViewLayout {
+    private var geometry = SimplePageGridGeometry()
+    private var regions: [CGRect] = []
+    private var viewportInsets: UIEdgeInsets = .zero
+    private var rightToLeft = false
+    private var accessibility = false
+    private var heights: [Int: CGFloat] = [:]
+    private var items: [UICollectionViewLayoutAttributes] = []
+    private var size: CGSize = .zero
+
+    @discardableResult func update(geometry: SimplePageGridGeometry, regions: [CGRect], viewportInsets: UIEdgeInsets,
+                                  rightToLeft: Bool, accessibility: Bool) -> Bool {
+        guard self.geometry != geometry || self.regions != regions || self.viewportInsets != viewportInsets ||
+                self.rightToLeft != rightToLeft || self.accessibility != accessibility else { return false }
+        self.geometry = geometry; self.regions = regions; self.viewportInsets = viewportInsets
+        self.rightToLeft = rightToLeft; self.accessibility = accessibility
+        resetMeasurements()
+        return true
+    }
+    func resetMeasurements() { heights.removeAll(); invalidateLayout() }
+    func updateHeight(_ height: CGFloat, at path: IndexPath) {
+        guard abs((heights[path.item] ?? geometry.minimumCardHeight) - height) > 0.5 else { return }
+        heights[path.item] = height
+        invalidateLayout()
+    }
+    override func prepare() {
+        super.prepare()
+        guard let view = collectionView else { return }
+        let count = view.numberOfSections > 0 ? view.numberOfItems(inSection: 0) : 0
+        let viewport = CGSize(width: max(0, view.bounds.width - viewportInsets.left - viewportInsets.right),
+                              height: max(0, view.bounds.height - viewportInsets.top - viewportInsets.bottom))
+        let exclusions = regions.map { $0.offsetBy(dx: -viewportInsets.left, dy: -viewportInsets.top) }
+        let offset = CGPoint(x: view.contentOffset.x + viewportInsets.left, y: view.contentOffset.y + viewportInsets.top)
+        let result = geometry.frames(itemHeights: (0..<count).map { heights[$0] ?? geometry.minimumCardHeight },
+                                     viewport: viewport, reservedRegions: exclusions, contentOffset: offset,
+                                     isRightToLeft: rightToLeft, accessibilitySize: accessibility)
+        items = result.items.enumerated().map { index, frame in
+            let attributes = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
+            attributes.frame = frame
+            return attributes
+        }
+        size = result.contentSize
+    }
+    override var collectionViewContentSize: CGSize { size }
+    override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? { items.filter { $0.frame.intersects(rect) } }
+    override func layoutAttributesForItem(at indexPath: IndexPath) -> UICollectionViewLayoutAttributes? {
+        items.indices.contains(indexPath.item) ? items[indexPath.item] : nil
+    }
+    override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
+        guard let view = collectionView else { return false }
+        if newBounds.size != view.bounds.size { heights.removeAll(); return true }
+        let viewport = CGSize(width: max(0, view.bounds.width - viewportInsets.left - viewportInsets.right),
+                              height: max(0, view.bounds.height - viewportInsets.top - viewportInsets.bottom))
+        return regions.contains {
+            !SimplePageGridGeometry.isVerticalRegion($0.offsetBy(dx: -viewportInsets.left, dy: -viewportInsets.top),
+                                                     viewport: viewport)
+        }
+    }
+    override func shouldInvalidateLayout(forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
+                                         withOriginalAttributes original: UICollectionViewLayoutAttributes) -> Bool {
+        let previous = heights[preferred.indexPath.item] ?? geometry.minimumCardHeight
+        guard abs(previous - preferred.size.height) > 0.5 else { return false }
+        heights[preferred.indexPath.item] = preferred.size.height
+        return true
+    }
+}
+#endif
