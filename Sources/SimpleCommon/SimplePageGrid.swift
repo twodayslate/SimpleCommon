@@ -7,7 +7,7 @@ import UIKit
 /// should live in the app's model because collection cells are reused while scrolling.
 /// Supply buttons and menus in the content builder. Array-backed grids enable moving
 /// only when an ``onReorder(perform:)`` action is supplied.
-@MainActor public struct SimplePageGrid<ID: Hashable, Card: View>: UIViewControllerRepresentable {
+@MainActor public struct SimplePageGrid<ID: Hashable, Card: View>: View {
     private let pages: [ID]
     private var revision: AnyHashable?
     private var configuration = SimplePageGridConfiguration()
@@ -129,15 +129,31 @@ import UIKit
         return grid
     }
 
-    public func makeUIViewController(context: Context) -> UIViewController {
-        SimplePageGridHostingController<ID, Card>()
+    public var body: some View {
+        Representable(grid: self)
+            .background(Color(uiColor: configuration.backgroundColor), ignoresSafeAreaEdges: .all)
     }
 
-    public func updateUIViewController(_ controller: UIViewController, context: Context) {
+    private struct Representable: UIViewControllerRepresentable {
+        let grid: SimplePageGrid
+
+        func makeUIViewController(context: Context) -> UIViewController {
+            SimplePageGridHostingController<ID, Card>()
+        }
+
+        func updateUIViewController(_ controller: UIViewController, context: Context) {
+            grid.updateUIViewController(controller, environment: context.environment)
+        }
+
+        static func dismantleUIViewController(_ controller: UIViewController, coordinator: ()) {
+            (controller as? SimplePageGridHostingController<ID, Card>)?.detachCards()
+        }
+    }
+
+    private func updateUIViewController(_ controller: UIViewController, environment: EnvironmentValues) {
         guard let controller = controller as? SimplePageGridHostingController<ID, Card> else { return }
         controller.loadViewIfNeeded()
         let grid = controller.grid
-        let environment = context.environment
         var configuration = configuration
         configuration.allowsReordering = configuration.allowsReordering && reorder != nil && environment.isEnabled
         configuration.groupsCardAccessibility = configuration.groupsCardAccessibility && select != nil
@@ -166,10 +182,6 @@ import UIKit
         grid.additionalAccessibilityActions = accessibilityActions
         grid.reservedRegionProvider = reservedRegions
         grid.apply(pages, revision: revision, configuration: configuration)
-    }
-
-    public static func dismantleUIViewController(_ controller: UIViewController, coordinator: ()) {
-        (controller as? SimplePageGridHostingController<ID, Card>)?.detachCards()
     }
 }
 

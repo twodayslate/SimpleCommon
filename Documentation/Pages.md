@@ -73,6 +73,9 @@ app knows were deleted. Availability changes must not call it.
 
 ## SwiftUI
 
+`SimplePageGrid` extends its configured background color through the safe area.
+Cards and drag handles continue to respect safe areas and Duo reserved regions.
+
 ```swift
 SimplePageGrid(layout: $layout, availablePages: available) { id in
     SimplePageGridButton(action: { navigation.open(id) }) {

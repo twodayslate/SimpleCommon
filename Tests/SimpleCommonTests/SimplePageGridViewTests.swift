@@ -29,6 +29,63 @@ import UIKit
         }
     }
 
+    func testSwiftUIBackgroundCoversSafeAreaAndUpdatesWithConfiguration() async throws {
+        func root(_ color: UIColor) -> some View {
+            var configuration = SimplePageGridConfiguration()
+            configuration.backgroundColor = color
+            return SimplePageGrid(["a", "b"]) { Text($0) }
+                .pageGridConfiguration(configuration)
+        }
+
+        let host = UIHostingController(rootView: root(.red))
+        host.additionalSafeAreaInsets = UIEdgeInsets(top: 40, left: 32, bottom: 56, right: 48)
+        host.view.backgroundColor = .magenta
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            host.overrideUserInterfaceStyle = style
+            for color in [UIColor.red, .blue, .systemGroupedBackground] {
+                host.rootView = root(color)
+                host.view.layoutIfNeeded()
+                await settle(grid)
+                let frame = grid.convert(grid.bounds, to: host.view)
+                let bounds = host.view.bounds
+                XCTAssertGreaterThan(frame.minX, bounds.minX)
+                XCTAssertGreaterThan(frame.minY, bounds.minY)
+                XCTAssertLessThan(frame.maxX, bounds.maxX)
+                XCTAssertLessThan(frame.maxY, bounds.maxY)
+                let points = [CGPoint(x: bounds.midX, y: frame.minY / 2),
+                              CGPoint(x: frame.minX / 2, y: bounds.midY),
+                              CGPoint(x: (frame.maxX + bounds.maxX) / 2, y: bounds.midY),
+                              CGPoint(x: bounds.midX, y: (frame.maxY + bounds.maxY) / 2)]
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                format.preferredRange = .standard
+                let image = UIGraphicsImageRenderer(bounds: bounds, format: format).image { context in
+                    host.view.layer.render(in: context.cgContext)
+                }
+                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                color.resolvedColor(with: host.traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+                for point in points {
+                    let sample = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(origin: point, size: CGSize(width: 1, height: 1))))
+                    var pixel = [UInt8](repeating: 0, count: 4)
+                    let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8,
+                                                         bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    XCTAssertEqual(CGFloat(pixel[0]) / 255, red, accuracy: 0.02, "Background at \(point)")
+                    XCTAssertEqual(CGFloat(pixel[1]) / 255, green, accuracy: 0.02, "Background at \(point)")
+                    XCTAssertEqual(CGFloat(pixel[2]) / 255, blue, accuracy: 0.02, "Background at \(point)")
+                }
+            }
+        }
+    }
+
     func testHorizontalSafeAreasUpdateInBothLayoutDirections() async throws {
         let grid = SimplePageGridView<String>()
         grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
