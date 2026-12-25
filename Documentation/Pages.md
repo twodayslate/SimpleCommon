@@ -536,6 +536,15 @@ then choose **Done**. Native collection movement supplies the lift, rearrangemen
 drop animations. Reduce Motion disables the wiggle. Leaving Pages, changing the scope,
 or disabling reordering ends editing. Accessibility move actions remain available.
 
+Layout-backed grids also show a minus control at the top left of each removable card.
+Tapping it asks for confirmation before hiding the card from Pages. Cancel keeps the
+card; removal preserves its tab and feature data, and Settings can restore it. Cards
+close the gap using the collection view's removal animation. The minus target does
+not begin a drag, and VoiceOver exposes an equivalent Remove from Pages action.
+Array-backed grids opt in with `.onRemove { page in /* persist hiding */ true }`;
+UIKit hosts supply `onRemove`. Use `pageRemovalDisabled` or UIKit `canRemove` for
+cards that must stay visible. A nil removal action omits the minus control.
+
 UIKit context menus include Edit Pages automatically. Add `SimplePageEditButton()` to
 custom SwiftUI card context menus alongside the visibility actions. `SimplePageGrid`
 provides the Done toolbar item; UIKit hosts can use `isEditing`, `onEditingChanged`,

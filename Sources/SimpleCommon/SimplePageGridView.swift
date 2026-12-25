@@ -39,6 +39,9 @@ public struct SimplePageGridConfiguration {
     /// Persist atomically and return true to accept. False restores the latest applied order.
     /// The arguments are the initial and proposed displayed orders, respectively.
     public var onReorder: ([ID], [ID]) -> Bool = { _, _ in false }
+    /// Hide a page atomically, returning true to accept. Nil omits the minus control.
+    public var onRemove: ((ID) -> Bool)?
+    public var canRemove: (ID) -> Bool = { _ in true }
     /// Optional viewport-local exclusions for custom surfaces or deterministic previews.
     /// With nil, reserved regions are read from UIKit on iOS 27.1 and later.
     public var reservedRegionProvider: ((UIView) -> [CGRect])? { didSet { setNeedsLayout() } }
@@ -48,6 +51,7 @@ public struct SimplePageGridConfiguration {
 
     private var moveGesture: UILongPressGestureRecognizer!
     private var motionObserver: NSObjectProtocol?
+    private weak var removalConfirmation: UIAlertController?
 
     private let gridLayout = SimplePageCollectionLayout()
     private let delegate = SimplePageGridDelegate()
@@ -105,6 +109,8 @@ public struct SimplePageGridConfiguration {
             let point = touch.location(in: self.collectionView)
             guard let path = self.collectionView.indexPathForItem(at: point),
                   let page = self.dataSource.itemIdentifier(for: path), self.canReorder(page) else { return false }
+            if let cell = self.collectionView.cellForItem(at: path) as? SimplePageGridCell,
+               cell.isRemovalPoint(cell.convert(point, from: self.collectionView)) { return false }
             self.movementStart = (page, point, self.revision)
             return true
         }
@@ -132,6 +138,7 @@ public struct SimplePageGridConfiguration {
         let editing = editing && configuration.allowsReordering && !pages.isEmpty
         guard isEditing != editing else { return }
         isEditing = editing
+        if !editing { dismissRemovalConfirmation() }
         if !editing, movement != nil {
             collectionView.cancelInteractiveMovement()
             finishMovement()
@@ -147,8 +154,68 @@ public struct SimplePageGridConfiguration {
         for cell in collectionView.visibleCells {
             guard let path = collectionView.indexPath(for: cell), let page = dataSource.itemIdentifier(for: path) else { continue }
             configureAccessibility(cell, for: page)
-            (cell as? SimplePageGridCell)?.updateEditing(isEditing, wiggling: isEditing && canReorder(page) && movement?.page != page)
+            configureEditing(cell, for: page)
         }
+    }
+
+    private func configureEditing(_ cell: UICollectionViewCell, for page: ID) {
+        guard let cell = cell as? SimplePageGridCell else { return }
+        let revision = revision
+        cell.onRemove = { [weak self] in _ = self?.requestRemoval(page, revision: revision) }
+        cell.updateRemoval(isEditing && onRemove != nil && canRemove(page) && movement?.page != page)
+        cell.updateEditing(isEditing, wiggling: isEditing && canReorder(page) && movement?.page != page)
+    }
+
+    private func dismissRemovalConfirmation() {
+        removalConfirmation?.dismiss(animated: false)
+        removalConfirmation = nil
+    }
+
+    private func canRemovePage(_ page: ID, revision: AnyHashable?) -> Bool {
+        self.revision == revision && isEditing && configuration.allowsReordering && movement == nil &&
+            pages.contains(page) && onRemove != nil && canRemove(page)
+    }
+
+    @discardableResult func requestRemoval(_ page: ID, revision: AnyHashable?) -> Bool {
+        guard canRemovePage(page, revision: revision), removalConfirmation == nil else { return false }
+        var responder: UIResponder? = self
+        while responder != nil && !(responder is UIViewController) { responder = responder?.next }
+        guard let presenter = responder as? UIViewController, presenter.presentedViewController == nil,
+              presenter.view.window != nil else { return false }
+        let title = String(localized: "Remove “\(pageAccessibilityLabel(page))”?", bundle: .module,
+                           comment: "Confirmation title containing the name of a Pages card.")
+        let alert = UIAlertController(title: title,
+                                      message: String(localized: "You can add this page back in Settings.", bundle: .module),
+                                      preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "Cancel", bundle: .module), style: .cancel) { [weak self] _ in
+            self?.removalConfirmation = nil
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "Remove from Pages", bundle: .module), style: .default) { [weak self, weak alert] _ in
+            guard let self, self.removalConfirmation === alert else { return }
+            self.removalConfirmation = nil
+            _ = self.removePage(page, revision: revision)
+        })
+        removalConfirmation = alert
+        presenter.present(alert, animated: true) { [weak self, weak alert] in
+            // Done or a scope switch can arrive while UIKit is still presenting.
+            guard let alert, self?.removalConfirmation !== alert else { return }
+            alert.dismiss(animated: false)
+        }
+        return true
+    }
+
+    @discardableResult func removePage(_ page: ID, revision: AnyHashable?) -> Bool {
+        guard canRemovePage(page, revision: revision) else { return false }
+        let generation = applyGeneration
+        guard onRemove?(page) == true else { return false }
+        // The app may synchronously apply a different account or a newer layout.
+        if applyGeneration == generation {
+            pages.removeAll { $0 == page }
+            invalidateOutdatedReorderContexts()
+            if pages.isEmpty { setEditing(false) }
+            applySnapshot(animatingDifferences: !UIAccessibility.isReduceMotionEnabled)
+        }
+        return true
     }
 
     private func editAction(for page: ID) -> UIAction? {
@@ -331,7 +398,7 @@ public struct SimplePageGridConfiguration {
         configureCell(cell, page)
         if let cell = cell as? SimplePageGridCell {
             cell.minimumHeight = configuration.geometry.minimumCardHeight
-            cell.updateEditing(isEditing, wiggling: isEditing && canReorder(page) && movement?.page != page)
+            configureEditing(cell, for: page)
         }
     }
 
@@ -352,6 +419,12 @@ public struct SimplePageGridConfiguration {
         if includesMoves, canEdit(page) {
             let context = reorderContext(for: page)
             actions.append(UIAccessibilityCustomAction(name: String(localized: "Edit Pages", bundle: .module)) { _ in context.beginEditing() })
+        }
+        if canRemovePage(page, revision: revision) {
+            let revision = revision
+            actions.append(UIAccessibilityCustomAction(name: String(localized: "Remove from Pages", bundle: .module)) { [weak self] _ in
+                self?.requestRemoval(page, revision: revision) ?? false
+            })
         }
         return actions + additionalAccessibilityActions(page)
     }
@@ -376,6 +449,7 @@ public struct SimplePageGridConfiguration {
                   collectionView.beginInteractiveMovementForItem(at: path) else { return }
             let offset = CGPoint(x: cell.center.x - start.point.x, y: cell.center.y - start.point.y)
             movement = (start.page, pages, revision, offset)
+            (cell as? SimplePageGridCell)?.updateRemoval(false)
             (cell as? SimplePageGridCell)?.updateEditing(true, wiggling: false)
             collectionView.updateInteractiveMovementTargetPosition(CGPoint(x: point.x + offset.x, y: point.y + offset.y))
         case .changed, .ended:
@@ -480,13 +554,37 @@ extension SimplePageGridView: SimplePageReorderHandling {
     var embeddedController: UIViewController?
     var fittingHeight: ((CGFloat) -> CGFloat)?
     private let editingShield = UIView()
+    let removeButton = UIButton(type: .custom)
+    var onRemove: (() -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         editingShield.isAccessibilityElement = false
         editingShield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // VoiceOver exposes the equivalent Remove from Pages action on the grouped card.
+        removeButton.isAccessibilityElement = false
+        removeButton.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+        let badge = UIImageView(image: UIImage(systemName: "minus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)))
+        badge.frame = CGRect(x: -6, y: -6, width: 28, height: 28)
+        badge.backgroundColor = .systemGray4
+        badge.tintColor = .label
+        badge.contentMode = .center
+        badge.layer.cornerRadius = 14
+        removeButton.addSubview(badge)
+        removeButton.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
+        removeButton.isHidden = true
+        addSubview(removeButton)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
+
+    func updateRemoval(_ visible: Bool) {
+        removeButton.isHidden = !visible
+        bringSubviewToFront(removeButton)
+    }
+
+    func isRemovalPoint(_ point: CGPoint) -> Bool {
+        !removeButton.isHidden && removeButton.frame.contains(point)
+    }
 
     func updateEditing(_ editing: Bool, wiggling: Bool) {
         if editing {
@@ -495,6 +593,7 @@ extension SimplePageGridView: SimplePageReorderHandling {
             contentView.bringSubviewToFront(editingShield)
         } else {
             editingShield.removeFromSuperview()
+            updateRemoval(false)
         }
         // Additive animations leave the layout's transform untouched during native movement.
         if wiggling && !UIAccessibility.isReduceMotionEnabled {
@@ -522,6 +621,7 @@ extension SimplePageGridView: SimplePageReorderHandling {
     override func prepareForReuse() {
         super.prepareForReuse()
         updateEditing(false, wiggling: false)
+        onRemove = nil
         detachController()
     }
 

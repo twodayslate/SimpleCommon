@@ -310,6 +310,106 @@ import UIKit
         XCTAssertEqual(proposals, [["b", "a", "c"], ["b", "a", "c"]])
     }
 
+    func testMinusRequiresEditingPermissionAndConfirmationWithoutStartingDrag() async throws {
+        let grid = SimplePageGridView<String>()
+        var removals: [String] = []
+        grid.onRemove = { removals.append($0); return true }
+        grid.canRemove = { $0 != "b" }
+        grid.apply(["a", "b"], revision: "account")
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        await settle(grid)
+        let first = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 0, section: 0)) as? SimplePageGridCell)
+        let second = try XCTUnwrap(grid.collectionView.cellForItem(at: IndexPath(item: 1, section: 0)) as? SimplePageGridCell)
+        XCTAssertTrue(first.removeButton.isHidden)
+        XCTAssertFalse(grid.requestRemoval("a", revision: "account"))
+        grid.setEditing(true)
+        XCTAssertFalse(first.removeButton.isHidden)
+        XCTAssertTrue(second.removeButton.isHidden)
+        XCTAssertTrue(first.accessibilityCustomActions?.contains { $0.name == "Remove from Pages" } == true)
+        let receiver = try XCTUnwrap(grid.collectionView.delegate as? SimplePageGridDelegate)
+        let press = try XCTUnwrap(grid.collectionView.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
+        let point = first.convert(CGPoint(x: 8, y: 8), to: grid.collectionView)
+        XCTAssertFalse(receiver.gestureRecognizer(press, shouldReceive: PageGridTestTouch(point: point)))
+        first.removeButton.sendActions(for: .touchUpInside)
+        XCTAssertTrue(window.rootViewController?.presentedViewController is UIAlertController)
+        XCTAssertEqual(removals, [], "Tapping minus must wait for confirmation")
+        XCTAssertEqual(grid.pages, ["a", "b"])
+        grid.setEditing(false)
+        XCTAssertTrue(first.removeButton.isHidden)
+        XCTAssertFalse(grid.removePage("a", revision: "account"), "Done invalidates a pending confirmation")
+        XCTAssertEqual(removals, [])
+        first.prepareForReuse()
+        XCTAssertTrue(first.removeButton.isHidden)
+        XCTAssertNil(first.onRemove)
+    }
+
+    func testRemovalRevalidatesScopePermissionAndAppAcceptance() async {
+        let grid = SimplePageGridView<String>()
+        var calls = 0
+        var accept = false
+        grid.onRemove = { _ in calls += 1; return accept }
+        grid.apply(["a", "b"], revision: "first")
+        XCTAssertFalse(grid.removePage("a", revision: "first"))
+        grid.setEditing(true)
+        XCTAssertFalse(grid.removePage("a", revision: "old"))
+        XCTAssertFalse(grid.removePage("missing", revision: "first"))
+        grid.canRemove = { _ in false }
+        XCTAssertFalse(grid.removePage("a", revision: "first"))
+        XCTAssertEqual(calls, 0)
+        grid.canRemove = { _ in true }
+        XCTAssertFalse(grid.removePage("a", revision: "first"))
+        XCTAssertEqual(grid.pages, ["a", "b"])
+        accept = true
+        XCTAssertTrue(grid.removePage("a", revision: "first"))
+        XCTAssertEqual(grid.pages, ["b"])
+        XCTAssertTrue(grid.isEditing)
+        XCTAssertFalse(grid.removePage("a", revision: "first"))
+        XCTAssertTrue(grid.removePage("b", revision: "first"))
+        XCTAssertFalse(grid.isEditing)
+        XCTAssertEqual(calls, 3)
+        await settle(grid)
+    }
+
+    func testRemovalDoesNotOverwriteSynchronousScopeChange() async {
+        let grid = SimplePageGridView<String>()
+        grid.apply(["a", "b"], revision: "first")
+        grid.setEditing(true)
+        grid.onRemove = { _ in
+            grid.apply(["a", "c"], revision: "second")
+            return true
+        }
+        XCTAssertTrue(grid.removePage("a", revision: "first"))
+        XCTAssertEqual(grid.pages, ["a", "c"])
+        XCTAssertFalse(grid.isEditing)
+        await settle(grid)
+    }
+
+    func testLayoutBindingRemovalHidesOnlyGridCardAndCanBeDisabled() async throws {
+        var layout = SimplePageLayout(tabOrder: ["a", "b"], visibleTabs: ["a", "b"], gridPages: ["a", "b"])
+        let binding = Binding(get: { layout }, set: { layout = $0 })
+        func root(_ disabled: Bool) -> some View {
+            SimplePageGrid(layout: binding) { Text($0) }.pageRemovalDisabled { _ in disabled }
+        }
+        let host = UIHostingController(rootView: root(true))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host; window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        await settle(grid)
+        grid.setEditing(true)
+        XCTAssertFalse(grid.removePage("a", revision: nil))
+        host.rootView = root(false)
+        await settle(grid)
+        XCTAssertTrue(grid.removePage("a", revision: nil))
+        XCTAssertEqual(layout.gridPages, ["b"])
+        XCTAssertEqual(layout.tabOrder, ["a", "b"])
+        XCTAssertEqual(layout.visibleTabs, ["a", "b"])
+        XCTAssertEqual(grid.pages, ["b"])
+        await settle(grid)
+    }
+
     func testEditingGatesDraggingSelectionAndWiggleWithoutChangingOrder() async throws {
         let grid = SimplePageGridView<String>()
         grid.configuration.groupsCardAccessibility = false

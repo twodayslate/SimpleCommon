@@ -16,6 +16,8 @@ import UIKit
     private var identifier: (ID) -> String? = { _ in nil }
     private var select: ((ID) -> Void)?
     private var reorder: (([ID], [ID]) -> Bool)?
+    private var remove: ((ID) -> Bool)?
+    private var removalDisabled: (ID) -> Bool = { _ in false }
     private var menu: (ID) -> UIMenu? = { _ in nil }
     private var reorderDisabled: (ID) -> Bool = { _ in false }
     private var accessibilityActions: (ID) -> [UIAccessibilityCustomAction] = { _ in [] }
@@ -39,8 +41,8 @@ import UIKit
         }
     }
 
-    /// Shows the layout's available Pages grid entries and automatically commits safe reorders.
-    /// Tab placement is unchanged. Use a scope revision when switching accounts or pairings.
+    /// Shows the layout's available Pages grid entries and commits safe reorders and
+    /// confirmed removals. Tab placement is unchanged. Use a scope revision when switching accounts or pairings.
     /// An explicit ``onReorder(perform:)`` replaces the automatic commit; nil disables moving.
     public init(layout: Binding<SimplePageLayout<ID>>, availablePages: Set<ID>? = nil,
                 @ViewBuilder content: @escaping (ID) -> Card) {
@@ -51,6 +53,29 @@ import UIKit
             layout.wrappedValue = updated
             return true
         }
+        remove = { page in
+            var updated = layout.wrappedValue
+            guard updated.isGridVisible(page) else { return false }
+            updated.setGridVisible(false, for: page)
+            layout.wrappedValue = updated
+            return true
+        }
+    }
+
+    /// Enables the edit-mode minus control. Persist hiding the page and return true
+    /// to accept. Layout-backed grids supply this automatically without changing tabs.
+    /// The shared grid confirms removal before calling this action.
+    public func onRemove(perform action: ((ID) -> Bool)?) -> Self {
+        var grid = self
+        grid.remove = action
+        return grid
+    }
+
+    /// Prevents hiding particular cards while allowing other editing interactions.
+    public func pageRemovalDisabled(_ isDisabled: @escaping (ID) -> Bool) -> Self {
+        var grid = self
+        grid.removalDisabled = isDisabled
+        return grid
     }
 
     /// Sets the move action. Pass nil to disable editing, drag gestures, and move actions.
@@ -194,6 +219,10 @@ import UIKit
             guard configuration.allowsReordering else { return false }
             return reorder?(initial, proposed) ?? false
         }
+        grid.onRemove = remove.map { action in
+            { id in configuration.allowsReordering && environment.isEnabled && action(id) }
+        }
+        grid.canRemove = { !removalDisabled($0) }
         grid.contextMenu = { id in environment.isEnabled ? menu(id) : nil }
         grid.canReorder = { !reorderDisabled($0) }
         grid.additionalAccessibilityActions = accessibilityActions
