@@ -96,7 +96,8 @@ public struct SimplePageGridConfiguration {
             let supplied = self.contextMenu(page)
             let edit = self.editAction(for: page)
             guard supplied != nil || edit != nil else { return nil }
-            let menu = UIMenu(title: supplied?.title ?? "", children: (supplied?.children ?? []) + (edit.map { [$0] } ?? []))
+            let children = (supplied?.children ?? []) + (edit.map { [$0] } ?? [])
+            let menu = supplied?.replacingChildren(children) ?? UIMenu(children: children)
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
         }
         delegate.acceptTouch = { [weak self] touch in

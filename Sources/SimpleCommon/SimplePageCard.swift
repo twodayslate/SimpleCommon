@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Default launcher card content. Supply any icon, title, and supplementary views;
-/// the enclosing grid supplies the card background, corner radius, and drag handle.
+/// the enclosing grid supplies the card background, corner radius, and editing interaction.
 public struct SimplePageCard<Icon: View, Title: View, Supplement: View>: View {
     private let icon: Icon
     private let title: Title
