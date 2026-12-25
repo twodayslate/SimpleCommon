@@ -55,14 +55,14 @@ import UIKit
                 await settle(grid)
                 let frame = grid.convert(grid.bounds, to: host.view)
                 let bounds = host.view.bounds
-                XCTAssertGreaterThan(frame.minX, bounds.minX)
+                XCTAssertEqual(frame.minX, bounds.minX, accuracy: 0.5)
                 XCTAssertEqual(frame.minY, bounds.minY, accuracy: 0.5)
-                XCTAssertLessThan(frame.maxX, bounds.maxX)
+                XCTAssertEqual(frame.maxX, bounds.maxX, accuracy: 0.5)
                 XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.5)
                 let safeFrame = host.view.safeAreaLayoutGuide.layoutFrame
                 let points = [CGPoint(x: bounds.midX, y: safeFrame.minY / 2),
-                              CGPoint(x: frame.minX / 2, y: bounds.midY),
-                              CGPoint(x: (frame.maxX + bounds.maxX) / 2, y: bounds.midY),
+                              CGPoint(x: safeFrame.minX / 2, y: bounds.midY),
+                              CGPoint(x: (safeFrame.maxX + bounds.maxX) / 2, y: bounds.midY),
                               CGPoint(x: bounds.midX, y: (safeFrame.maxY + bounds.maxY) / 2)]
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
@@ -109,12 +109,16 @@ import UIKit
             let frame = grid.convert(grid.bounds, to: host.view)
             let bounds = host.view.bounds
             let safeFrame = host.view.safeAreaLayoutGuide.layoutFrame
+            XCTAssertEqual(frame.minX, bounds.minX, accuracy: 0.5)
+            XCTAssertEqual(frame.maxX, bounds.maxX, accuracy: 0.5)
             XCTAssertEqual(frame.minY, bounds.minY, accuracy: 0.5)
             XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.5)
             let first = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
             let firstFrame = collection.convert(first.frame, to: host.view)
             XCTAssertEqual(firstFrame.minY, safeFrame.minY + 16, accuracy: 0.5)
             XCTAssertEqual(firstFrame.minX, safeFrame.minX + 16, accuracy: 0.5)
+            let second = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 1, section: 0)))
+            XCTAssertEqual(collection.convert(second.frame, to: host.view).maxX, safeFrame.maxX - 16, accuracy: 0.5)
 
             // Render cards inside both excluded edge strips, not just an extended background.
             for (item, y) in [(0, safeFrame.minY / 2), (16, (safeFrame.maxY + bounds.maxY) / 2)] {

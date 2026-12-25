@@ -131,9 +131,9 @@ import UIKit
 
     public var body: some View {
         Representable(grid: self)
-            // UIKit insets the resting cards while the viewport can scroll behind
-            // system bars. Preserve horizontal safe areas and keyboard avoidance.
-            .ignoresSafeArea(.container, edges: .vertical)
+            // UIKit insets the cards while the full viewport lets the native scroll
+            // indicator sit outside Duo's vertical bars. Keep keyboard avoidance.
+            .ignoresSafeArea(.container)
             .background(Color(uiColor: configuration.backgroundColor), ignoresSafeAreaEdges: .all)
     }
 
