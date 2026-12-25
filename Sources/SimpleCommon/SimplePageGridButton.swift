@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A page launcher button with shared card content, plain button styling, and a
 /// rectangular tap target spanning the label's full width. The enclosing
-/// ``SimplePageGrid`` supplies the background, corner radius, and drag handle.
+/// ``SimplePageGrid`` supplies the background, corner radius, and editing interaction.
 ///
 /// Use a title and symbol for a standard card, or supply custom icon, title, and
 /// supplementary views. Standard SwiftUI modifiers control tint, disabled state,

@@ -28,6 +28,7 @@ struct SimplePageReorderAction: Identifiable, Equatable {
 
 @MainActor protocol SimplePageReorderHandling: AnyObject {
     func movePage(_ page: AnyHashable, direction: SimplePageReorderDirection, revision: AnyHashable?) -> Bool
+    func beginEditing(_ page: AnyHashable, revision: AnyHashable?) -> Bool
     func reorderActionsChanged(for context: SimplePageReorderContext)
 }
 
@@ -35,20 +36,23 @@ struct SimplePageReorderAction: Identifiable, Equatable {
 /// The handler remains weak, and checks current scope, order and permissions on invocation.
 @MainActor final class SimplePageReorderContext: ObservableObject {
     @Published private(set) var actions: [SimplePageReorderAction]
+    @Published private(set) var canEdit: Bool
     let page: AnyHashable
     let revision: AnyHashable?
     private(set) var usesSwiftUIReorderActions = false
     private weak var handler: SimplePageReorderHandling?
     private var pendingActions: [SimplePageReorderAction]?
     private var updateScheduled = false
+    private var pendingCanEdit = false
 
-    init(page: AnyHashable, revision: AnyHashable?, actions: [SimplePageReorderAction], handler: SimplePageReorderHandling) {
-        self.page = page; self.revision = revision; self.actions = actions; self.handler = handler
+    init(page: AnyHashable, revision: AnyHashable?, actions: [SimplePageReorderAction], canEdit: Bool, handler: SimplePageReorderHandling) {
+        self.page = page; self.revision = revision; self.actions = actions; self.canEdit = canEdit; self.handler = handler
     }
 
-    func update(_ actions: [SimplePageReorderAction]) {
-        guard updateScheduled || self.actions != actions else { return }
+    func update(_ actions: [SimplePageReorderAction], canEdit: Bool) {
+        guard updateScheduled || self.actions != actions || self.canEdit != canEdit else { return }
         pendingActions = actions
+        pendingCanEdit = canEdit
         guard !updateScheduled else { return }
         updateScheduled = true
         // A diffable completion can run inside updateUIViewController. Publish on
@@ -59,12 +63,13 @@ struct SimplePageReorderAction: Identifiable, Equatable {
             let actions = self.pendingActions
             self.pendingActions = nil
             if let actions, self.actions != actions { self.actions = actions }
+            if self.canEdit != self.pendingCanEdit { self.canEdit = self.pendingCanEdit }
         }
     }
 
     func invalidate() {
         handler = nil
-        update([])
+        update([], canEdit: false)
     }
 
     func setUsesSwiftUIReorderActions(_ usesActions: Bool) {
@@ -73,8 +78,35 @@ struct SimplePageReorderAction: Identifiable, Equatable {
         handler?.reorderActionsChanged(for: self)
     }
 
+    @discardableResult func beginEditing() -> Bool {
+        handler?.beginEditing(page, revision: revision) ?? false
+    }
+
     @discardableResult func perform(_ direction: SimplePageReorderDirection) -> Bool {
         handler?.movePage(page, direction: direction, revision: revision) ?? false
+    }
+}
+
+/// Add this alongside visibility actions in a SwiftUI card's context menu.
+@MainActor public struct SimplePageEditButton: View {
+    @Environment(\.simplePageReorderContext) private var context
+
+    public init() {}
+
+    public var body: some View {
+        if let context { SimplePageObservedEditButton(context: context) }
+    }
+}
+
+private struct SimplePageObservedEditButton: View {
+    @ObservedObject var context: SimplePageReorderContext
+
+    var body: some View {
+        if context.canEdit {
+            Button { context.beginEditing() } label: {
+                Label { Text("Edit Pages", bundle: .module) } icon: { Image(systemName: "square.grid.2x2") }
+            }
+        }
     }
 }
 
@@ -131,6 +163,9 @@ private struct SimplePageObservedReorderActions: ViewModifier {
     func body(content: Content) -> some View {
         content.accessibilityActions {
             if isEnabled {
+                if context.canEdit {
+                    Button { context.beginEditing() } label: { Text("Edit Pages", bundle: .module) }
+                }
                 ForEach(context.actions) { action in
                     Button(action.title) { context.perform(action.direction) }
                 }

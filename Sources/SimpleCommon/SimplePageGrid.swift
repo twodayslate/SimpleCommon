@@ -8,6 +8,7 @@ import UIKit
 /// Supply buttons and menus in the content builder. Array-backed grids enable moving
 /// only when an ``onReorder(perform:)`` action is supplied.
 @MainActor public struct SimplePageGrid<ID: Hashable, Card: View>: View {
+    @StateObject private var editor = SimplePageGridEditor()
     private let pages: [ID]
     private var revision: AnyHashable?
     private var configuration = SimplePageGridConfiguration()
@@ -52,7 +53,7 @@ import UIKit
         }
     }
 
-    /// Sets the move action. Pass nil to disable handles, drag gestures, and move actions.
+    /// Sets the move action. Pass nil to disable editing, drag gestures, and move actions.
     /// Validate and persist the proposed order atomically, returning true to accept it.
     /// The arguments are the initial and proposed displayed orders, respectively.
     public func onReorder(perform action: (([ID], [ID]) -> Bool)?) -> Self {
@@ -135,13 +136,24 @@ import UIKit
             // indicator sit outside Duo's vertical bars. Keep keyboard avoidance.
             .ignoresSafeArea(.container)
             .background(Color(uiColor: configuration.backgroundColor), ignoresSafeAreaEdges: .all)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    if editor.isEditing {
+                        Button { editor.finish() } label: { Text("Done", bundle: .module) }
+                            .accessibilityIdentifier("pages-edit-done")
+                    }
+                }
+            }
+            .onDisappear { editor.finish() }
     }
 
     private struct Representable: UIViewControllerRepresentable {
         let grid: SimplePageGrid
 
         func makeUIViewController(context: Context) -> UIViewController {
-            SimplePageGridHostingController<ID, Card>()
+            let controller = SimplePageGridHostingController<ID, Card>()
+            grid.editor.connect(controller.grid)
+            return controller
         }
 
         func updateUIViewController(_ controller: UIViewController, context: Context) {
@@ -149,7 +161,9 @@ import UIKit
         }
 
         static func dismantleUIViewController(_ controller: UIViewController, coordinator: ()) {
-            (controller as? SimplePageGridHostingController<ID, Card>)?.detachCards()
+            let controller = controller as? SimplePageGridHostingController<ID, Card>
+            controller?.grid.setEditing(false)
+            controller?.detachCards()
         }
     }
 
@@ -186,6 +200,31 @@ import UIKit
         grid.reservedRegionProvider = reservedRegions
         grid.apply(pages, revision: revision, configuration: configuration)
     }
+}
+
+@MainActor private protocol SimplePageGridEditing: AnyObject {
+    var isEditing: Bool { get }
+    func setEditing(_ editing: Bool)
+}
+
+extension SimplePageGridView: SimplePageGridEditing {}
+
+@MainActor private final class SimplePageGridEditor: ObservableObject {
+    @Published private(set) var isEditing = false
+    private weak var grid: (any SimplePageGridEditing)?
+
+    func connect<ID>(_ grid: SimplePageGridView<ID>) {
+        self.grid = grid
+        grid.onEditingChanged = { [weak self, weak grid] editing in
+            // Scope/permission changes may arrive during a representable update.
+            DispatchQueue.main.async {
+                guard let self, let grid, self.grid === grid, grid.isEditing == editing else { return }
+                self.isEditing = editing
+            }
+        }
+    }
+
+    func finish() { grid?.setEditing(false) }
 }
 
 @MainActor private final class SimplePageGridHostingController<ID: Hashable, Card: View>: UIViewController {

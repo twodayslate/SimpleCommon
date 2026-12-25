@@ -310,7 +310,75 @@ import UIKit
         XCTAssertEqual(proposals, [["b", "a", "c"], ["b", "a", "c"]])
     }
 
-    func testHandleMovementKeepsInitialCardWhenRecognitionBeginsAcrossFold() async throws {
+    func testEditingGatesDraggingSelectionAndWiggleWithoutChangingOrder() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.configuration.groupsCardAccessibility = false
+        grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
+        var selections: [String] = []
+        grid.onSelect = { selections.append($0) }
+        grid.apply(["a", "b"])
+        let window = window(for: grid)
+        defer { window.isHidden = true }
+        await settle(grid)
+        let collection = grid.collectionView
+        let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
+        let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
+        let path = IndexPath(item: 0, section: 0)
+        let cell = try XCTUnwrap(collection.cellForItem(at: path) as? SimplePageGridCell)
+        let touch = PageGridTestTouch(point: cell.center)
+        XCTAssertFalse(press.isEnabled, "Normal scrolling must have no reorder recognizer competing for touches")
+        XCTAssertFalse(receiver.gestureRecognizer(press, shouldReceive: touch))
+        receiver.collectionView(collection, didSelectItemAt: path)
+        XCTAssertEqual(selections, ["a"])
+        XCTAssertFalse(cell.isAccessibilityElement)
+        XCTAssertNil(cell.layer.animation(forKey: "pages.wiggle"))
+        XCTAssertTrue(grid.reorderContext(for: "a").beginEditing())
+        XCTAssertTrue(grid.isEditing)
+        XCTAssertTrue(press.isEnabled)
+        XCTAssertTrue(receiver.gestureRecognizer(press, shouldReceive: touch))
+        XCTAssertTrue(cell.isAccessibilityElement)
+        XCTAssertTrue(cell.contentView.accessibilityElementsHidden)
+        XCTAssertEqual(cell.layer.animation(forKey: "pages.wiggle") != nil, !UIAccessibility.isReduceMotionEnabled)
+        receiver.collectionView(collection, didSelectItemAt: path)
+        XCTAssertEqual(selections, ["a"], "Editing must not open a page")
+        grid.setEditing(false)
+        XCTAssertFalse(press.isEnabled)
+        XCTAssertNil(cell.layer.animation(forKey: "pages.wiggle"))
+        XCTAssertFalse(cell.isAccessibilityElement)
+        XCTAssertEqual(grid.pages, ["a", "b"])
+        receiver.collectionView(collection, didSelectItemAt: path)
+        XCTAssertEqual(selections, ["a", "a"])
+        cell.updateEditing(true, wiggling: true)
+        cell.prepareForReuse()
+        XCTAssertNil(cell.layer.animation(forKey: "pages.wiggle"), "Reused cards must stop wiggling")
+    }
+
+    func testEditMenuContextRejectsStaleScopeRemovedPagesAndRevokedPermission() async throws {
+        let grid = SimplePageGridView<String>()
+        grid.apply(["a", "b"], revision: "first")
+        let old = grid.reorderContext(for: "a")
+        grid.apply(["a", "b"], revision: "second")
+        XCTAssertFalse(old.beginEditing())
+        let current = grid.reorderContext(for: "a")
+        XCTAssertTrue(current.beginEditing())
+        grid.apply(["a", "b"], revision: "third")
+        XCTAssertFalse(grid.isEditing, "Switching scope must end editing")
+        XCTAssertFalse(current.beginEditing())
+        let removed = grid.reorderContext(for: "a")
+        grid.apply(["b"], revision: "third")
+        XCTAssertFalse(removed.beginEditing())
+        let locked = grid.reorderContext(for: "b")
+        grid.canReorder = { _ in false }
+        XCTAssertFalse(locked.beginEditing())
+        grid.canReorder = { _ in true }
+        grid.configuration.allowsReordering = false
+        XCTAssertFalse(locked.beginEditing())
+        XCTAssertFalse(grid.isEditing)
+        await settle(grid)
+        XCTAssertFalse(locked.canEdit)
+    }
+
+    func testEditingMovementKeepsInitialCardWhenRecognitionBeginsAcrossFold() async throws {
         let grid = SimplePageGridView<String>()
         grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
         grid.reservedRegionProvider = { view in [CGRect(x: 250, y: 0, width: 40, height: view.bounds.height)] }
@@ -324,12 +392,13 @@ import UIKit
         let window = window(for: grid)
         defer { window.isHidden = true }
         await settle(grid)
+        grid.setEditing(true)
         let collection = grid.collectionView
         let first = IndexPath(item: 0, section: 0)
         let target = IndexPath(item: 1, section: 0)
         let destination = try XCTUnwrap(collection.layoutAttributesForItem(at: target)).center
         let cell = try XCTUnwrap(collection.cellForItem(at: first) as? SimplePageGridCell)
-        let handlePoint = collection.convert(cell.handle.center, from: cell.contentView)
+        let handlePoint = cell.center
         let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
         let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
         let touch = PageGridTestTouch(point: handlePoint)
@@ -356,10 +425,11 @@ import UIKit
         let window = window(for: grid)
         defer { window.isHidden = true }
         await settle(grid)
+        grid.setEditing(true)
         let collection = grid.collectionView
         let source = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 3, section: 0)) as? SimplePageGridCell)
         let destination = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)))
-        let point = collection.convert(source.handle.center, from: source.contentView)
+        let point = source.center
         let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
         let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
         XCTAssertEqual(press.delegate?.gestureRecognizer?(press, shouldReceive: PageGridTestTouch(point: point)), true)
@@ -453,7 +523,7 @@ import UIKit
         XCTAssertEqual(grid.pages, ["b", "a"])
     }
 
-    func testScopeChangeDuringHandleDragRestoresLatestOrder() async throws {
+    func testScopeChangeDuringEditingDragRestoresLatestOrder() async throws {
         let grid = SimplePageGridView<String>()
         grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
         grid.apply(["a", "b"], revision: "first")
@@ -462,11 +532,12 @@ import UIKit
         let window = window(for: grid)
         defer { window.isHidden = true }
         await settle(grid)
+        grid.setEditing(true)
         let collection = grid.collectionView
         let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
         let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
         let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)) as? SimplePageGridCell)
-        let point = collection.convert(cell.handle.center, from: cell.contentView)
+        let point = cell.center
         XCTAssertTrue(receiver.gestureRecognizer(press, shouldReceive: PageGridTestTouch(point: point)))
         let probe = PageGridTestPress()
         probe.point = point; probe.phase = .began
@@ -484,7 +555,7 @@ import UIKit
         XCTAssertEqual(collection.cellForItem(at: IndexPath(item: 0, section: 0))?.accessibilityLabel, "a")
     }
 
-    func testHandleDragRechecksGlobalAndPerPagePermissionAtCommit() async throws {
+    func testEditingDragRechecksGlobalAndPerPagePermissionAtCommit() async throws {
         for revokedPermission in ["grid", "dragged-card", "other-card"] {
             let grid = SimplePageGridView<String>()
             grid.configureCell = { cell, id in cell.contentConfiguration = SimplePageCardContentConfiguration(title: id) }
@@ -500,11 +571,12 @@ import UIKit
             let window = window(for: grid)
             defer { window.isHidden = true }
             await settle(grid)
+            grid.setEditing(true)
             let collection = grid.collectionView
             let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
             let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
             let cell = try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)) as? SimplePageGridCell)
-            let point = collection.convert(cell.handle.center, from: cell.contentView)
+            let point = cell.center
             XCTAssertTrue(receiver.gestureRecognizer(press, shouldReceive: PageGridTestTouch(point: point)))
             let probe = PageGridTestPress()
             probe.point = point; probe.phase = .began
@@ -564,7 +636,7 @@ import UIKit
         XCTAssertFalse(grid.collectionView.allowsSelection)
         XCTAssertFalse(cell.isAccessibilityElement)
         XCTAssertFalse(cell.contentView.accessibilityElementsHidden)
-        XCTAssertTrue(try XCTUnwrap(cell as? SimplePageGridCell).handle.isHidden)
+        XCTAssertFalse(grid.isEditing)
         XCTAssertTrue(cell.accessibilityCustomActions?.isEmpty ?? true)
     }
 
@@ -779,14 +851,15 @@ import UIKit
             try XCTUnwrap(collection.cellForItem(at: IndexPath(item: 0, section: 0)) as? SimplePageGridCell)
         }
         let disabledCell = try firstCell()
-        XCTAssertTrue(disabledCell.handle.isHidden)
+        XCTAssertFalse(press.isEnabled)
         XCTAssertTrue(disabledCell.accessibilityCustomActions?.isEmpty ?? true)
         XCTAssertEqual(press.delegate?.gestureRecognizer?(press, shouldReceive: PageGridTestTouch(point: disabledCell.center)), false)
 
         host.rootView = root(commit)
         await settle(grid)
         let enabledCell = try firstCell()
-        XCTAssertFalse(enabledCell.handle.isHidden)
+        XCTAssertTrue(grid.reorderContext(for: "a").canEdit)
+        XCTAssertFalse(press.isEnabled, "Reordering permission alone must not intercept scrolling")
         XCTAssertTrue(enabledCell.accessibilityCustomActions?.isEmpty ?? true, "Ungrouped containers must not duplicate hosted controls' actions")
         let context = grid.reorderContext(for: "a")
         XCTAssertEqual(context.actions.map(\.direction), [.later])
@@ -798,9 +871,13 @@ import UIKit
         XCTAssertEqual(grid.pages, ["b", "a"])
         XCTAssertEqual(proposals, [["b", "a"], ["b", "a"]])
 
+        grid.setEditing(true)
+        await settle(grid)
+        XCTAssertEqual(probe.values["a"]?.identity, original)
         host.rootView = root(nil)
         await settle(grid)
-        XCTAssertTrue(try firstCell().handle.isHidden)
+        XCTAssertFalse(grid.isEditing)
+        XCTAssertFalse(press.isEnabled)
         XCTAssertTrue(try firstCell().accessibilityCustomActions?.isEmpty ?? true)
         XCTAssertFalse(context.perform(.later))
         XCTAssertEqual(proposals.count, 2)
@@ -919,10 +996,9 @@ import UIKit
         XCTAssertTrue(first.isAccessibilityElement)
         XCTAssertEqual(first.accessibilityLabel, "Page a")
         XCTAssertEqual(first.accessibilityIdentifier, "page-a")
-        XCTAssertFalse(first.handle.isHidden)
-        XCTAssertTrue(first.contentView.hitTest(first.handle.center, with: nil) === first.handle,
-                      "The drag handle must receive touches ahead of embedded SwiftUI controls")
-        XCTAssertTrue(second.handle.isHidden)
+        XCTAssertFalse(grid.isEditing)
+        XCTAssertTrue(grid.reorderContext(for: "a").canEdit)
+        XCTAssertFalse(grid.reorderContext(for: "b").canEdit)
         XCTAssertTrue(second.accessibilityCustomActions?.isEmpty ?? true)
         grid.collectionView.delegate?.collectionView?(grid.collectionView, didSelectItemAt: firstPath)
         XCTAssertEqual(selections, ["a"])
@@ -931,7 +1007,11 @@ import UIKit
         let collection = grid.collectionView
         let receiver = try XCTUnwrap(collection.delegate as? SimplePageGridDelegate)
         let press = try XCTUnwrap(collection.gestureRecognizers?.compactMap { $0 as? UILongPressGestureRecognizer }.first { $0.delegate === receiver })
-        let point = collection.convert(first.handle.center, from: first.contentView)
+        XCTAssertFalse(press.isEnabled)
+        grid.setEditing(true)
+        XCTAssertTrue(press.isEnabled)
+        XCTAssertFalse(receiver.gestureRecognizer(press, shouldReceive: PageGridTestTouch(point: second.center)))
+        let point = first.center
         XCTAssertEqual(press.delegate?.gestureRecognizer?(press, shouldReceive: PageGridTestTouch(point: point)), true)
         let drag = PageGridTestPress()
         drag.point = point; drag.phase = .began

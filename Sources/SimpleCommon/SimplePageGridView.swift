@@ -6,9 +6,11 @@ public struct SimplePageGridConfiguration {
     public var backgroundColor: UIColor = .systemGroupedBackground
     public var cardBackgroundColor: UIColor = .secondarySystemGroupedBackground
     public var cornerRadius: CGFloat = 20
+    @available(*, deprecated, message: "Pages use Edit Pages instead of drag handles.")
     public var handleSize: CGFloat = 44
     public var allowsReordering = true
-    public var showsReorderHandle = true
+    @available(*, deprecated, message: "Pages use Edit Pages instead of drag handles.")
+    public var showsReorderHandle = false
     /// False preserves accessibility for controls inside a custom card.
     public var groupsCardAccessibility = true
     public var adaptsToReservedRegions = true
@@ -21,7 +23,7 @@ public struct SimplePageGridConfiguration {
     }
 }
 
-/// A UIKit page launcher with local, handle-driven reordering. No drag payload or
+/// A UIKit page launcher with local reordering in Edit Pages mode. No drag payload or
 /// Info.plist type declaration is required. The app owns page metadata and navigation.
 @MainActor public final class SimplePageGridView<ID: Hashable>: UIView {
     public let collectionView: UICollectionView
@@ -41,6 +43,11 @@ public struct SimplePageGridConfiguration {
     /// With nil, reserved regions are read from UIKit on iOS 27.1 and later.
     public var reservedRegionProvider: ((UIView) -> [CGRect])? { didSet { setNeedsLayout() } }
     public private(set) var pages: [ID] = []
+    public private(set) var isEditing = false
+    public var onEditingChanged: (Bool) -> Void = { _ in }
+
+    private var moveGesture: UILongPressGestureRecognizer!
+    private var motionObserver: NSObjectProtocol?
 
     private let gridLayout = SimplePageCollectionLayout()
     private let delegate = SimplePageGridDelegate()
@@ -73,38 +80,86 @@ public struct SimplePageGridConfiguration {
         }
         dataSource.reorderingHandlers.canReorderItem = { [weak self] page in
             guard let self else { return false }
-            return self.configuration.allowsReordering && self.canReorder(page)
+            return self.isEditing && self.configuration.allowsReordering && self.canReorder(page)
         }
         dataSource.reorderingHandlers.didReorder = { [weak self] transaction in
             self?.finishReorder(initial: transaction.initialSnapshot.itemIdentifiers,
                                 proposed: transaction.finalSnapshot.itemIdentifiers)
         }
         delegate.select = { [weak self] path in
-            guard let self, let page = self.dataSource.itemIdentifier(for: path) else { return }
+            guard let self, !self.isEditing, let page = self.dataSource.itemIdentifier(for: path) else { return }
             self.onSelect(page)
         }
-        delegate.menu = { [weak self] paths, point in
-            guard let self, !self.isOnHandle(point), paths.count == 1,
-                  let path = paths.first, let page = self.dataSource.itemIdentifier(for: path),
-                  let menu = self.contextMenu(page) else { return nil }
+        delegate.menu = { [weak self] paths, _ in
+            guard let self, !self.isEditing, paths.count == 1,
+                  let path = paths.first, let page = self.dataSource.itemIdentifier(for: path) else { return nil }
+            let supplied = self.contextMenu(page)
+            let edit = self.editAction(for: page)
+            guard supplied != nil || edit != nil else { return nil }
+            let menu = UIMenu(title: supplied?.title ?? "", children: (supplied?.children ?? []) + (edit.map { [$0] } ?? []))
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
         }
         delegate.acceptTouch = { [weak self] touch in
-            guard let self, self.configuration.allowsReordering else { return false }
+            guard let self, self.isEditing, self.configuration.allowsReordering else { return false }
             let point = touch.location(in: self.collectionView)
             guard let path = self.collectionView.indexPathForItem(at: point),
                   let page = self.dataSource.itemIdentifier(for: path), self.canReorder(page) else { return false }
-            guard !self.configuration.showsReorderHandle || self.isOnHandle(point) else { return false }
             self.movementStart = (page, point, self.revision)
             return true
         }
         delegate.move = { [weak self] gesture in self?.move(gesture) }
         delegate.insetsChanged = { [weak self] in self?.setNeedsLayout() }
         let gesture = UILongPressGestureRecognizer(target: delegate, action: #selector(SimplePageGridDelegate.handleMove(_:)))
-        gesture.minimumPressDuration = configuration.showsReorderHandle ? 0 : 0.3
+        gesture.minimumPressDuration = 0.2
+        gesture.isEnabled = false
         gesture.delegate = delegate
+        moveGesture = gesture
         collectionView.addGestureRecognizer(gesture)
         collectionView.panGestureRecognizer.require(toFail: gesture)
+        motionObserver = NotificationCenter.default.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
+                                                               object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateEditingCells() }
+        }
+    }
+
+    deinit {
+        if let motionObserver { NotificationCenter.default.removeObserver(motionObserver) }
+    }
+
+    /// Editing enables dragging anywhere on a movable card. Normal scrolling never starts a move.
+    public func setEditing(_ editing: Bool) {
+        let editing = editing && configuration.allowsReordering && !pages.isEmpty
+        guard isEditing != editing else { return }
+        isEditing = editing
+        if !editing, movement != nil {
+            collectionView.cancelInteractiveMovement()
+            finishMovement()
+        }
+        movementStart = nil
+        moveGesture.isEnabled = editing
+        updateEditingCells()
+        synchronizeReorderContexts()
+        onEditingChanged(editing)
+    }
+
+    private func updateEditingCells() {
+        for cell in collectionView.visibleCells {
+            guard let path = collectionView.indexPath(for: cell), let page = dataSource.itemIdentifier(for: path) else { continue }
+            configureAccessibility(cell, for: page)
+            (cell as? SimplePageGridCell)?.updateEditing(isEditing, wiggling: isEditing && canReorder(page) && movement?.page != page)
+        }
+    }
+
+    private func editAction(for page: ID) -> UIAction? {
+        guard canEdit(page) else { return nil }
+        let context = reorderContext(for: page)
+        return UIAction(title: String(localized: "Edit Pages", bundle: .module), image: UIImage(systemName: "square.grid.2x2")) { _ in
+            context.beginEditing()
+        }
+    }
+
+    private func canEdit(_ page: ID) -> Bool {
+        !isEditing && configuration.allowsReordering && pages.contains(page) && canReorder(page)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
@@ -114,6 +169,7 @@ public struct SimplePageGridConfiguration {
     public func apply(_ pages: [ID], revision: AnyHashable? = nil,
                       configuration: SimplePageGridConfiguration? = nil, animatingDifferences: Bool = false) {
         var seen: Set<ID> = []
+        let scopeChanged = self.revision != revision
         self.pages = pages.filter { seen.insert($0).inserted }
         self.revision = revision
         invalidateOutdatedReorderContexts()
@@ -124,6 +180,7 @@ public struct SimplePageGridConfiguration {
             applyingConfiguration = false
             updateAppearance()
         }
+        if scopeChanged || !self.configuration.allowsReordering || self.pages.isEmpty { setEditing(false) }
         if movement != nil { pendingApply = true; return }
         applySnapshot(animatingDifferences: animatingDifferences)
     }
@@ -141,11 +198,6 @@ public struct SimplePageGridConfiguration {
 
     private func updateAppearance() {
         collectionView.backgroundColor = configuration.backgroundColor
-        for gesture in collectionView.gestureRecognizers ?? [] {
-            if let press = gesture as? UILongPressGestureRecognizer, press.delegate === delegate {
-                press.minimumPressDuration = configuration.showsReorderHandle ? 0 : 0.3
-            }
-        }
         setNeedsLayout()
     }
 
@@ -235,7 +287,7 @@ public struct SimplePageGridConfiguration {
         if let context = reorderContexts[page], context.revision == revision { return context }
         reorderContexts[page]?.invalidate()
         let context = SimplePageReorderContext(page: AnyHashable(page), revision: revision,
-                                              actions: swiftUIReorderActions(for: page), handler: self)
+                                              actions: swiftUIReorderActions(for: page), canEdit: canEdit(page), handler: self)
         reorderContexts[page] = context
         return context
     }
@@ -253,12 +305,12 @@ public struct SimplePageGridConfiguration {
     private func synchronizeReorderContexts() {
         invalidateOutdatedReorderContexts()
         for (page, context) in reorderContexts {
-            context.update(swiftUIReorderActions(for: page))
+            context.update(swiftUIReorderActions(for: page), canEdit: canEdit(page))
         }
     }
 
     private func swiftUIReorderActions(for page: ID) -> [SimplePageReorderAction] {
-        configuration.groupsCardAccessibility ? [] : reorderActions(for: page)
+        configuration.groupsCardAccessibility || isEditing ? [] : reorderActions(for: page)
     }
 
     private func reorderActions(for page: ID) -> [SimplePageReorderAction] {
@@ -274,24 +326,33 @@ public struct SimplePageGridConfiguration {
         background.backgroundColor = configuration.cardBackgroundColor
         background.cornerRadius = max(0, configuration.cornerRadius)
         cell.backgroundConfiguration = background
-        cell.contentView.accessibilityElementsHidden = configuration.groupsCardAccessibility
-        cell.isAccessibilityElement = configuration.groupsCardAccessibility
+        configureAccessibility(cell, for: page)
+        configureCell(cell, page)
+        if let cell = cell as? SimplePageGridCell {
+            cell.minimumHeight = configuration.geometry.minimumCardHeight
+            cell.updateEditing(isEditing, wiggling: isEditing && canReorder(page) && movement?.page != page)
+        }
+    }
+
+    private func configureAccessibility(_ cell: UICollectionViewCell, for page: ID) {
+        let grouped = configuration.groupsCardAccessibility || isEditing
+        cell.contentView.accessibilityElementsHidden = grouped
+        cell.isAccessibilityElement = grouped
         cell.accessibilityTraits = .button
         cell.accessibilityLabel = pageAccessibilityLabel(page)
         cell.accessibilityIdentifier = pageAccessibilityIdentifier(page)
         cell.accessibilityCustomActions = accessibilityActions(for: page)
-        configureCell(cell, page)
-        if let cell = cell as? SimplePageGridCell {
-            cell.minimumHeight = configuration.geometry.minimumCardHeight
-            cell.updateHandle(size: configuration.handleSize,
-                              visible: configuration.allowsReordering && configuration.showsReorderHandle && canReorder(page))
-        }
     }
 
     private func accessibilityActions(for page: ID) -> [UIAccessibilityCustomAction] {
         // Retain inherited actions until this particular card adopts direct ones.
-        let includesMoves = configuration.groupsCardAccessibility || !(reorderContexts[page]?.usesSwiftUIReorderActions ?? false)
-        return (includesMoves ? moveActions(for: page) : []) + additionalAccessibilityActions(page)
+        let includesMoves = isEditing || configuration.groupsCardAccessibility || !(reorderContexts[page]?.usesSwiftUIReorderActions ?? false)
+        var actions = includesMoves ? moveActions(for: page) : []
+        if includesMoves, canEdit(page) {
+            let context = reorderContext(for: page)
+            actions.append(UIAccessibilityCustomAction(name: String(localized: "Edit Pages", bundle: .module)) { _ in context.beginEditing() })
+        }
+        return actions + additionalAccessibilityActions(page)
     }
 
     private func moveActions(for page: ID) -> [UIAccessibilityCustomAction] {
@@ -303,24 +364,18 @@ public struct SimplePageGridConfiguration {
         }
     }
 
-    private func isOnHandle(_ point: CGPoint) -> Bool {
-        guard configuration.showsReorderHandle,
-              let path = collectionView.indexPathForItem(at: point),
-              let cell = collectionView.cellForItem(at: path) as? SimplePageGridCell else { return false }
-        return cell.handle.frame.contains(cell.contentView.convert(point, from: collectionView)) && !cell.handle.isHidden
-    }
-
     private func move(_ gesture: UILongPressGestureRecognizer) {
         let point = gesture.location(in: collectionView)
         switch gesture.state {
         case .began:
             // Recognition may begin after the finger has already crossed into another card.
-            guard let start = movementStart, start.revision == revision,
+            guard isEditing, configuration.allowsReordering, let start = movementStart, start.revision == revision,
                   let path = dataSource.indexPath(for: start.page), canReorder(start.page),
                   let cell = collectionView.cellForItem(at: path),
                   collectionView.beginInteractiveMovementForItem(at: path) else { return }
             let offset = CGPoint(x: cell.center.x - start.point.x, y: cell.center.y - start.point.y)
             movement = (start.page, pages, revision, offset)
+            (cell as? SimplePageGridCell)?.updateEditing(true, wiggling: false)
             collectionView.updateInteractiveMovementTargetPosition(CGPoint(x: point.x + offset.x, y: point.y + offset.y))
         case .changed, .ended:
             guard let movement else { return }
@@ -339,7 +394,7 @@ public struct SimplePageGridConfiguration {
     private func finishReorder(initial: [ID], proposed: [ID]) {
         let allowed = movement.map {
             $0.initial == initial && initial == pages && $0.revision == revision &&
-                configuration.allowsReordering && canReorder($0.page)
+                isEditing && configuration.allowsReordering && canReorder($0.page)
         } ?? false
         let generation = applyGeneration
         let movedPage = movement?.page
@@ -358,6 +413,7 @@ public struct SimplePageGridConfiguration {
     private func finishMovement() {
         movementStart = nil
         movement = nil
+        updateEditingCells()
         if pendingApply {
             pendingApply = false
             let focus = pendingAccessibilityFocus.flatMap { $0.revision == revision ? $0.page : nil }
@@ -368,6 +424,12 @@ public struct SimplePageGridConfiguration {
 }
 
 extension SimplePageGridView: SimplePageReorderHandling {
+    func beginEditing(_ page: AnyHashable, revision: AnyHashable?) -> Bool {
+        guard self.revision == revision, let page = pages.first(where: { AnyHashable($0) == page }), canEdit(page) else { return false }
+        setEditing(true)
+        return isEditing
+    }
+
     func reorderActionsChanged(for context: SimplePageReorderContext) {
         guard context.revision == revision,
               let page = pages.first(where: { AnyHashable($0) == context.page }),
@@ -413,37 +475,39 @@ extension SimplePageGridView: SimplePageReorderHandling {
 }
 
 @MainActor final class SimplePageGridCell: UICollectionViewCell {
-    let handle = UIImageView(image: UIImage(systemName: "line.3.horizontal"))
     var minimumHeight: CGFloat = 108
     var embeddedController: UIViewController?
     var fittingHeight: ((CGFloat) -> CGFloat)?
-    private var handleConstraints: [NSLayoutConstraint] = []
+    private let editingShield = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        handle.contentMode = .center
-        handle.tintColor = .secondaryLabel
-        handle.isAccessibilityElement = false
-        // Keep touches out of embedded controls while the collection's ancestor
-        // gesture recognizer handles movement from this dedicated target.
-        handle.isUserInteractionEnabled = true
+        editingShield.isAccessibilityElement = false
+        editingShield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
-    func updateHandle(size: CGFloat, visible: Bool) {
-        if handle.superview !== contentView {
-            handle.translatesAutoresizingMaskIntoConstraints = false
-            contentView.addSubview(handle)
+    func updateEditing(_ editing: Bool, wiggling: Bool) {
+        if editing {
+            editingShield.frame = contentView.bounds
+            if editingShield.superview == nil { contentView.addSubview(editingShield) }
+            contentView.bringSubviewToFront(editingShield)
+        } else {
+            editingShield.removeFromSuperview()
         }
-        NSLayoutConstraint.deactivate(handleConstraints)
-        let size = size.isFinite ? max(44, size) : 44
-        handleConstraints = [handle.topAnchor.constraint(equalTo: contentView.topAnchor),
-                             handle.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-                             handle.widthAnchor.constraint(equalToConstant: size),
-                             handle.heightAnchor.constraint(equalToConstant: size)]
-        NSLayoutConstraint.activate(handleConstraints)
-        handle.isHidden = !visible
-        contentView.bringSubviewToFront(handle)
+        // Additive animations leave the layout's transform untouched during native movement.
+        if wiggling && !UIAccessibility.isReduceMotionEnabled {
+            guard layer.animation(forKey: "pages.wiggle") == nil else { return }
+            let wiggle = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+            wiggle.values = [-0.012, 0.012, -0.012]
+            wiggle.duration = Double.random(in: 0.24...0.29)
+            wiggle.timeOffset = Double.random(in: 0...0.25)
+            wiggle.repeatCount = .infinity
+            wiggle.isAdditive = true
+            layer.add(wiggle, forKey: "pages.wiggle")
+        } else {
+            layer.removeAnimation(forKey: "pages.wiggle")
+        }
     }
 
     override func preferredLayoutAttributesFitting(_ attributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
@@ -456,6 +520,7 @@ extension SimplePageGridView: SimplePageReorderHandling {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        updateEditing(false, wiggling: false)
         detachController()
     }
 

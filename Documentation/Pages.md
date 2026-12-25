@@ -74,7 +74,7 @@ app knows were deleted. Availability changes must not call it.
 ## SwiftUI
 
 `SimplePageGrid` extends its configured background color through the safe area.
-Cards and drag handles continue to respect safe areas and Duo reserved regions.
+Cards and Edit Pages mode continue to respect safe areas and Duo reserved regions.
 
 ```swift
 SimplePageGrid(layout: $layout, availablePages: available) { id in
@@ -98,7 +98,7 @@ Use `SimplePageGridButton` for consistent launcher buttons across apps. Its stan
 card uses `SimplePageCard` for the same icon/title spacing, padding, Dynamic Type
 typography, and secondary supplementary content. It supplies plain button styling
 and a full-width rectangular tap target. The grid supplies the card background,
-corner radius, and drag handle, so these stay consistent with the grid configuration.
+corner radius, and editing interaction, so these stay consistent with the grid configuration.
 
 For a title and SF Symbol, use the Button-style convenience initializer:
 
@@ -125,7 +125,7 @@ SimplePageGridButton(action: { navigation.open(id) }) {
 
 Standard `.contextMenu`, `.accessibilityLabel`, and `.accessibilityAction` modifiers
 work directly on the shared button. Its label can update from SwiftUI state without
-changing page IDs, and drag handles remain the grid's responsibility.
+changing page IDs, and Edit Pages mode remain the grid's responsibility.
 
 On iOS 16 and later, `SimplePageGridButton` automatically adds the enclosing grid's
 Move Earlier/Move Later accessibility actions. For a custom `Button`,
@@ -162,7 +162,7 @@ SwiftUI state can grow or shrink its row and the grid's content size without an
 explicit apply. `.disabled(true)` disables moving and whole-card selection as well as
 the SwiftUI controls. The layout follows the SwiftUI layout-direction environment.
 
-Reordering is optional. An array-backed grid without `.onReorder` has no drag handles
+Reordering is optional. An array-backed grid without `.onReorder` has no editing mode
 or accessibility move actions. Like List's `.onMove(perform:)`,
 `.onReorder(perform: nil)` disables moving. The callback receives the initial and
 proposed displayed ID arrays; validate and persist atomically, then return `true` to
@@ -185,7 +185,7 @@ Additional grid modifiers preserve the UIKit capabilities:
 
 | Modifier | Purpose |
 | --- | --- |
-| `.pageGridConfiguration(configuration)` | Shared layout, spacing, appearance, and handle configuration. |
+| `.pageGridConfiguration(configuration)` | Shared layout, spacing, appearance, and reordering permissions. |
 | `.pageGridRevision(scopeID)` | Reject a move from a previous account/pairing without resetting card state. |
 | `.pageReorderDisabled { id in ... }` | Prevent dragging particular cards; other cards can still move around them. |
 | `.pageGridReservedRegions { view in ... }` | Custom viewport-local exclusions; `nil` restores automatic Duo adaptation. |
@@ -226,10 +226,11 @@ persist, and return whether the proposed order was accepted.
 
 ## Dragging, accessibility, and Duo
 
-When reordering is enabled, the default 44-point trailing handle starts interactive
-movement immediately. The rest of the card remains available for taps, context menus,
-and embedded controls.
-Setting `showsReorderHandle = false` uses a whole-card long press instead. Whole-card
+Normal scrolling and taps never start a reorder. Long-press a card and choose
+Edit Pages to enter editing mode. Movable cards wiggle, dragging anywhere on a card
+uses native interactive movement, and Done restores normal interaction. Reduce Motion
+disables the wiggle. `handleSize` and `showsReorderHandle` are deprecated and have no
+effect. Whole-card
 UIKit accessibility and opted-in SwiftUI controls supply Move Earlier and Move Later
 when permitted, omitting actions at their respective boundaries. Callers can localize
 or replace the labels through `SimplePageGridConfiguration`. Accepted moves publish
@@ -250,7 +251,7 @@ content positions and enough scroll range to read all cards through the largest 
 pane, including cards after a large row and regions touching the top or bottom edge.
 One logical ID order spans the entire grid, allowing movement between panes. Relayout preserves
 the first visible card's vertical position when possible; an active drag is canceled
-safely if the geometry changes. RTL reverses visual columns and moves the handle.
+safely if the geometry changes. RTL reverses visual columns.
 
 The geometry supports fixed/adaptive columns, custom spacing/insets, measured
 multiline card heights, and accessibility sizing. `reservedRegionProvider` (UIKit)
@@ -473,7 +474,7 @@ reordering, persistence, and device-specific regression coverage before replacin
 
 The package tests cover layout persistence, overflow ordering, unavailable shortcuts,
 stale edits, fold geometry, and AFT's existing ordering regressions. iOS renderer tests
-also cover native handle movement across panes, scope changes during a drag, VoiceOver
+also cover native editing-mode movement across panes, scope changes during a drag, VoiceOver
 reordering, inherited environments, captured SwiftUI state, and content refreshes.
 Regression coverage also checks live row growth/shrinkage, edge exclusions, and
 moving either navigation entry into More with `.anyVisible`.
@@ -511,7 +512,7 @@ xcodebuild test \
   -parallel-testing-enabled NO
 ```
 
-The UI suite performs real handle and settings-row drags, relaunches to check saved
+The UI suite performs real card and settings-row drags, relaunches to check saved
 order, switches scopes, tests selection and independent placement, and checks
 VoiceOver actions on shared buttons, opted-in and plain custom controls, and native
 cells after dragging.
@@ -526,3 +527,16 @@ a closed-posture relaunch, then tests navigation after that relaunch to avoid th
 simulator's pending animation-idle signal after changing displays.
 VoiceOver tests restore the service's
 original enabled state. The example app itself still supports iOS 16.
+
+### Editing page order
+
+Cards scroll normally without reorder gestures or handles. Long-press a card and choose
+**Edit Pages** to make movable cards wiggle. Drag anywhere on a card to rearrange it,
+then choose **Done**. Native collection movement supplies the lift, rearrangement and
+drop animations. Reduce Motion disables the wiggle. Leaving Pages, changing the scope,
+or disabling reordering ends editing. Accessibility move actions remain available.
+
+UIKit context menus include Edit Pages automatically. Add `SimplePageEditButton()` to
+custom SwiftUI card context menus alongside the visibility actions. `SimplePageGrid`
+provides the Done toolbar item; UIKit hosts can use `isEditing`, `onEditingChanged`,
+and `setEditing(_:)` to provide their own editing controls.
