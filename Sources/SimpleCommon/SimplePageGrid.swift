@@ -131,6 +131,9 @@ import UIKit
 
     public var body: some View {
         Representable(grid: self)
+            // UIKit insets the resting cards while the viewport can scroll behind
+            // system bars. Preserve horizontal safe areas and keyboard avoidance.
+            .ignoresSafeArea(.container, edges: .vertical)
             .background(Color(uiColor: configuration.backgroundColor), ignoresSafeAreaEdges: .all)
     }
 

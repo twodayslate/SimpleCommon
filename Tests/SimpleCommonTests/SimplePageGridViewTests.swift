@@ -56,13 +56,14 @@ import UIKit
                 let frame = grid.convert(grid.bounds, to: host.view)
                 let bounds = host.view.bounds
                 XCTAssertGreaterThan(frame.minX, bounds.minX)
-                XCTAssertGreaterThan(frame.minY, bounds.minY)
+                XCTAssertEqual(frame.minY, bounds.minY, accuracy: 0.5)
                 XCTAssertLessThan(frame.maxX, bounds.maxX)
-                XCTAssertLessThan(frame.maxY, bounds.maxY)
-                let points = [CGPoint(x: bounds.midX, y: frame.minY / 2),
+                XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.5)
+                let safeFrame = host.view.safeAreaLayoutGuide.layoutFrame
+                let points = [CGPoint(x: bounds.midX, y: safeFrame.minY / 2),
                               CGPoint(x: frame.minX / 2, y: bounds.midY),
                               CGPoint(x: (frame.maxX + bounds.maxX) / 2, y: bounds.midY),
-                              CGPoint(x: bounds.midX, y: (frame.maxY + bounds.maxY) / 2)]
+                              CGPoint(x: bounds.midX, y: (safeFrame.maxY + bounds.maxY) / 2)]
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 1
                 format.preferredRange = .standard
@@ -84,6 +85,111 @@ import UIKit
                 }
             }
         }
+    }
+
+    func testSwiftUIScrollViewportIncludesSafeAreasWithoutMovingRestingCards() async throws {
+        let host = UIHostingController(rootView: SimplePageGrid((0..<40).map(String.init)) { _ in
+            Color(uiColor: .green).frame(height: 120)
+        })
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        let collection = grid.collectionView
+        for insets in [UIEdgeInsets(top: 80, left: 32, bottom: 100, right: 48),
+                       UIEdgeInsets(top: 40, left: 48, bottom: 60, right: 16)] {
+            host.additionalSafeAreaInsets = insets
+            host.view.layoutIfNeeded()
+            await settle(grid)
+            collection.setContentOffset(CGPoint(x: -collection.adjustedContentInset.left,
+                                                y: -collection.adjustedContentInset.top), animated: false)
+            await settle(grid)
+            let frame = grid.convert(grid.bounds, to: host.view)
+            let bounds = host.view.bounds
+            let safeFrame = host.view.safeAreaLayoutGuide.layoutFrame
+            XCTAssertEqual(frame.minY, bounds.minY, accuracy: 0.5)
+            XCTAssertEqual(frame.maxY, bounds.maxY, accuracy: 0.5)
+            let first = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+            let firstFrame = collection.convert(first.frame, to: host.view)
+            XCTAssertEqual(firstFrame.minY, safeFrame.minY + 16, accuracy: 0.5)
+            XCTAssertEqual(firstFrame.minX, safeFrame.minX + 16, accuracy: 0.5)
+
+            // Render cards inside both excluded edge strips, not just an extended background.
+            for (item, y) in [(0, safeFrame.minY / 2), (16, (safeFrame.maxY + bounds.maxY) / 2)] {
+                let path = IndexPath(item: item, section: 0)
+                for _ in 0..<4 {
+                    let attributes = try XCTUnwrap(collection.layoutAttributesForItem(at: path))
+                    let offset = frame.minY + attributes.frame.minY - y + 20
+                    collection.setContentOffset(CGPoint(x: -collection.adjustedContentInset.left, y: offset), animated: false)
+                    await settle(grid)
+                }
+                let attributes = try XCTUnwrap(collection.layoutAttributesForItem(at: path))
+                let card = collection.convert(attributes.frame, to: host.view)
+                let point = CGPoint(x: card.midX, y: y)
+                XCTAssertTrue(card.contains(point))
+                try assertGreenPixel(in: host.view, at: point)
+            }
+
+            for _ in 0..<4 {
+                let maximum = collection.contentSize.height - collection.bounds.height + collection.adjustedContentInset.bottom
+                collection.setContentOffset(CGPoint(x: -collection.adjustedContentInset.left, y: maximum), animated: false)
+                await settle(grid)
+            }
+            let last = try XCTUnwrap(collection.layoutAttributesForItem(at: IndexPath(item: 39, section: 0)))
+            let lastFrame = collection.convert(last.frame, to: host.view)
+            XCTAssertEqual(lastFrame.maxY, safeFrame.maxY - 16, accuracy: 0.5)
+        }
+    }
+
+    func testSwiftUINavigationKeepsRestingCardsBelowItsBarWithAFullHeightViewport() async throws {
+        guard #available(iOS 16.0, *) else { throw XCTSkip("NavigationStack requires iOS 16") }
+        let host = UIHostingController(rootView: NavigationStack {
+            SimplePageGrid((0..<40).map(String.init)) { Text($0) }
+                .navigationTitle("Pages")
+                .navigationBarTitleDisplayMode(.inline)
+        })
+        host.additionalSafeAreaInsets = UIEdgeInsets(top: 40, left: 32, bottom: 56, right: 48)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 600, height: 800))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let grid = try XCTUnwrap(descendants(host.view).compactMap { $0 as? SimplePageGridView<String> }.first)
+        await settle(grid)
+        let viewport = grid.convert(grid.bounds, to: host.view)
+        XCTAssertEqual(viewport.minY, host.view.bounds.minY, accuracy: 0.5)
+        XCTAssertEqual(viewport.maxY, host.view.bounds.maxY, accuracy: 0.5)
+        let first = try XCTUnwrap(grid.collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+        let card = grid.collectionView.convert(first.frame, to: host.view)
+        func navigationController(in controller: UIViewController) -> UINavigationController? {
+            if let navigation = controller as? UINavigationController { return navigation }
+            return controller.children.compactMap { navigationController(in: $0) }.first
+        }
+        let navigation = try XCTUnwrap(navigationController(in: host))
+        let content = try XCTUnwrap(navigation.topViewController?.view)
+        let safeFrame = content.convert(content.safeAreaLayoutGuide.layoutFrame, to: host.view)
+        XCTAssertGreaterThan(safeFrame.minY, host.view.safeAreaLayoutGuide.layoutFrame.minY)
+        XCTAssertEqual(card.minY, safeFrame.minY + 16, accuracy: 0.5)
+    }
+
+    private func assertGreenPixel(in view: UIView, at point: CGPoint, file: StaticString = #filePath, line: UInt = #line) throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
+            view.layer.render(in: context.cgContext)
+        }
+        let sample = try XCTUnwrap(image.cgImage?.cropping(to: CGRect(origin: point, size: CGSize(width: 1, height: 1))))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8,
+                                             bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertEqual(pixel[0], 0, accuracy: 2, "Card at \(point)", file: file, line: line)
+        XCTAssertEqual(pixel[1], 255, accuracy: 2, "Card at \(point)", file: file, line: line)
+        XCTAssertEqual(pixel[2], 0, accuracy: 2, "Card at \(point)", file: file, line: line)
     }
 
     func testHorizontalSafeAreasUpdateInBothLayoutDirections() async throws {
