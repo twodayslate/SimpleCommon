@@ -178,6 +178,7 @@ private struct PagesDemoGrid: View {
         return SimplePageGrid(layout: $layout) { page in
             PagesDemoCard(page: page, style: style, count: count, action: { select(page) })
                 .contextMenu {
+                    SimplePageEditButton()
                     SimplePageTabVisibilityButton(page, layout: $layout)
                     SimplePageGridVisibilityButton(page, layout: $layout)
                 }

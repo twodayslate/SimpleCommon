@@ -43,9 +43,12 @@ import XCTest
     private func assertOrder(_ ids: [String], identifier: String = "page-grid-order", file: StaticString = #filePath, line: UInt = #line) {
         let status = app.staticTexts[identifier]
         let expected = ids.joined(separator: ",")
-        let predicate = NSPredicate(format: "value == %@", expected)
-        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: status)], timeout: 10)
-        XCTAssertEqual(result, .completed, "Expected \(expected), received \(String(describing: status.value))", file: file, line: line)
+        // Let XCTest wait for the expected accessibility snapshot directly
+        // after workspace changes.
+        let matchingStatus = app.staticTexts.matching(identifier: identifier)
+            .matching(NSPredicate(format: "value == %@", expected)).firstMatch
+        XCTAssertTrue(matchingStatus.waitForExistence(timeout: 10),
+                      "Expected \(expected), received \(String(describing: status.value))", file: file, line: line)
     }
 
     private func chooseStyle(_ title: String) {
@@ -54,15 +57,27 @@ import XCTest
         XCTAssertTrue(card("calendar").waitForExistence(timeout: 5))
     }
 
-    private func drag(_ source: String, before destination: String) {
+    private func drag(_ source: String, before destination: String, editing: Bool = true) {
+        let done = app.buttons["pages-edit-done"]
+        if editing {
+            cell(source).press(forDuration: 1)
+            let edit = app.buttons["Edit Pages"]
+            XCTAssertTrue(edit.waitForExistence(timeout: 5))
+            edit.tap()
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
+        }
         let sourceCard = cell(source)
         let destinationCard = cell(destination)
         XCTAssertTrue(sourceCard.isHittable)
         XCTAssertTrue(destinationCard.isHittable)
-        // The native handle is a 44-point target at the card's trailing top corner.
-        let start = sourceCard.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0)).withOffset(CGVector(dx: -22, dy: 22))
-        let end = destinationCard.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0)).withOffset(CGVector(dx: -22, dy: 22))
-        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        // Edit Pages enables whole-card movement after a 0.2-second press.
+        let start = sourceCard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = destinationCard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.3, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        if editing {
+            done.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        }
     }
 
     private func attach(_ name: String) {
@@ -116,14 +131,14 @@ import XCTest
         XCTAssertFalse(detail.exists)
     }
 
-    func testRealHandleDragPersistsAndCardsRemainSelectable() {
+    func testRealCardDragPersistsAndCardsRemainSelectable() {
         drag("calculator", before: "calendar")
         let moved = ["calculator"] + initial.dropLast()
         assertOrder(moved)
         card("calculator").tap()
         XCTAssertTrue(app.alerts["Opened Calculator"].waitForExistence(timeout: 5))
         app.alerts.buttons["OK"].tap()
-        attach("Phone Pages after real handle drag")
+        attach("Phone Pages after real card drag")
         app.terminate()
         app.launchArguments.removeAll { $0 == "--reset-pages-demo" }
         app.launch()
@@ -192,7 +207,7 @@ import XCTest
         assertOrder(moved)
         let toggle = app.switches["page-reordering"]
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -25, dy: 0)).tap()
-        drag("documents", before: "calculator")
+        drag("documents", before: "calculator", editing: false)
         assertOrder(moved)
     }
 
