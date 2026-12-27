@@ -43,8 +43,6 @@ import XCTest
     private func assertOrder(_ ids: [String], identifier: String = "page-grid-order", file: StaticString = #filePath, line: UInt = #line) {
         let status = app.staticTexts[identifier]
         let expected = ids.joined(separator: ",")
-        // Let XCTest wait for the expected accessibility snapshot directly
-        // after workspace changes.
         let matchingStatus = app.staticTexts.matching(identifier: identifier)
             .matching(NSPredicate(format: "value == %@", expected)).firstMatch
         XCTAssertTrue(matchingStatus.waitForExistence(timeout: 10),
@@ -57,27 +55,20 @@ import XCTest
         XCTAssertTrue(card("calendar").waitForExistence(timeout: 5))
     }
 
-    private func drag(_ source: String, before destination: String, editing: Bool = true) {
-        let done = app.buttons["pages-edit-done"]
-        if editing {
-            cell(source).press(forDuration: 1)
-            let edit = app.buttons["Edit Pages"]
-            XCTAssertTrue(edit.waitForExistence(timeout: 5))
-            edit.tap()
-            XCTAssertTrue(done.waitForExistence(timeout: 5))
-        }
+    private func drag(_ source: String, before destination: String) {
         let sourceCard = cell(source)
         let destinationCard = cell(destination)
+        sourceCard.press(forDuration: 1)
+        let edit = app.buttons["Edit Pages"]
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+        let done = app.buttons["pages-edit-done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
         XCTAssertTrue(sourceCard.isHittable)
         XCTAssertTrue(destinationCard.isHittable)
-        // Edit Pages enables whole-card movement after a 0.2-second press.
-        let start = sourceCard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let end = destinationCard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        start.press(forDuration: 0.3, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-        if editing {
-            done.tap()
-            XCTAssertTrue(done.waitForNonExistence(timeout: 5))
-        }
+        sourceCard.press(forDuration: 0.3, thenDragTo: destinationCard, withVelocity: .slow, thenHoldForDuration: 0.2)
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
     }
 
     private func attach(_ name: String) {
@@ -97,24 +88,23 @@ import XCTest
     func testSelectedPagesTabScrollsGridToTopWithoutResettingOnTabSwitch() throws {
         try openTabNavigationDemo()
         let first = app.buttons["tab-page-0"]
-        let bar = app.navigationBars["Pages"]
-        let initialGap = first.frame.minY - bar.frame.maxY
-        app.collectionViews.firstMatch.swipeUp()
-        app.collectionViews.firstMatch.swipeUp()
+        let initialY = first.frame.minY
+        let grid = app.collectionViews.firstMatch
+        grid.swipeUp()
+        grid.swipeUp()
         XCTAssertFalse(first.isHittable, "The grid must be scrolled away from its first card.")
+        let visibleCardID = try XCTUnwrap(grid.buttons.allElementsBoundByIndex.first { $0.isHittable }).identifier
+        let visibleCard = app.buttons[visibleCardID]
+        let scrolledY = visibleCard.frame.minY
 
         app.tabBars.buttons["Other"].tap()
         app.tabBars.buttons["Pages"].tap()
-        XCTAssertFalse(first.isHittable, "Switching tabs must retain the grid's scroll position.")
+        XCTAssertTrue(visibleCard.isHittable)
+        XCTAssertEqual(visibleCard.frame.minY, scrolledY, accuracy: 2, "Switching tabs must retain the grid's scroll position.")
 
         app.tabBars.buttons["Pages"].tap()
-        let atTop = NSPredicate { _, _ in
-            // Native reselection may collapse the large title. The first card
-            // must return to the content edge beneath the current bar.
-            first.exists && first.isHittable && abs(first.frame.minY - bar.frame.maxY - initialGap) < 2
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: atTop, object: nil)], timeout: 5), .completed,
-                       "Expected gap \(initialGap), first card \(first.frame), navigation bar \(bar.frame)")
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(first.frame.minY, initialY, accuracy: 2)
         attach("Selected Pages tab returned grid to top")
     }
 
@@ -207,8 +197,9 @@ import XCTest
         assertOrder(moved)
         let toggle = app.switches["page-reordering"]
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -25, dy: 0)).tap()
-        drag("documents", before: "calculator", editing: false)
-        assertOrder(moved)
+        cell("documents").press(forDuration: 1)
+        XCTAssertTrue(app.buttons["Remove from Pages Grid"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Edit Pages"].exists, "Disabling reordering must prevent entering Edit Pages.")
     }
 
     func testStandardButtonVoiceOverActionsAfterRealDrag() throws {

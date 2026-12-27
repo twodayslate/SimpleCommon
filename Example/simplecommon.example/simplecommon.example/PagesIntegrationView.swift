@@ -24,6 +24,7 @@ struct PagesTabNavigationDemo: View {
                         .accessibilityIdentifier("tab-page-\(page)")
                     }
                     .navigationTitle("Pages")
+                    .navigationBarTitleDisplayMode(.inline)
                     .navigationDestination(for: Int.self) { page in
                         Text("Page \(page) detail")
                             .accessibilityIdentifier("tab-page-detail")
