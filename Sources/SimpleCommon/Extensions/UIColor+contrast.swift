@@ -7,6 +7,7 @@ public extension UIColor {
     /// A dynamic black or white foreground with greater contrast against this color.
     ///
     /// Both colors are resolved using the traits where the result is displayed.
+    /// Opacity uses non-linear sRGB compositing; extended color components are retained.
     /// - Parameter surface: The opaque color behind this color, used when it is translucent.
     func contrastingForeground(over surface: UIColor) -> UIColor {
         UIColor { traits in
@@ -21,6 +22,7 @@ public extension UIColor {
     /// Mixes toward black or white in linear sRGB, choosing the smaller luminance
     /// change that meets the ratio. If it is unattainable, returns black or white,
     /// whichever has greater contrast. Colors resolve using the display's traits.
+    /// Opacity uses non-linear sRGB compositing; extended color components are retained.
     ///
     /// - Parameters:
     ///   - color: The opaque reference color to contrast against.

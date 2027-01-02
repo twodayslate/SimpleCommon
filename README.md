@@ -40,7 +40,10 @@ is unattainable, it returns whichever of black or white has greater contrast.
 
 The reference color passed to `against:` must be opaque. A translucent receiver
 is composited over the optional `over:` surface, which defaults to the reference
-color. The result is opaque. Ratios are clamped to 1...21; NaN is treated as 1.
+color. Opacity is composited in non-linear sRGB to match default rendering, before
+calculating linear luminance. Extended sRGB components are preserved for Display P3
+and other wide-gamut colors. The result is opaque. Ratios are clamped to 1...21;
+NaN is treated as 1.
 
 The `UIColor` methods return dynamic colors that resolve the tint and surface
 using the current traits when displayed:

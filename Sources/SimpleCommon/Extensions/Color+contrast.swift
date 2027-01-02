@@ -4,6 +4,9 @@ import SwiftUI
 public extension Color {
     /// Black or white, whichever has greater contrast against this color.
     ///
+    /// Opacity is composited in non-linear sRGB to match default rendering.
+    /// Extended components are retained when calculating linear luminance.
+    ///
     /// - Parameters:
     ///   - surface: The opaque color behind this color, used when it is translucent.
     ///   - environment: The current view's environment, used to resolve semantic colors.
@@ -19,6 +22,9 @@ public extension Color {
     /// change that meets the ratio. Colors that already meet it are left unchanged
     /// after compositing. If the ratio is unattainable, returns black or white,
     /// whichever has greater contrast against the reference color.
+    ///
+    /// Opacity is composited in non-linear sRGB before adjusting contrast in
+    /// linear sRGB. Extended components are retained for wide-gamut colors.
     ///
     /// - Parameters:
     ///   - color: The opaque reference color to contrast against.
@@ -48,15 +54,26 @@ private struct ColorContrast {
     init(background: Color, surface: Color, environment: EnvironmentValues) {
         let color = background.resolve(in: environment)
         let surface = surface.resolve(in: environment)
-        let opacity = Double(color.opacity)
-
-        func composite(_ component: Float, over surface: Float) -> Double {
-            min(1, max(0, Double(component) * opacity + Double(surface) * (1 - opacity)))
+        let composite: Color.Resolved
+        if color.opacity == 1 {
+            composite = color
+        } else if color.opacity == 0 {
+            composite = surface
+        } else {
+            let opacity = color.opacity
+            // Match default source-over rendering before measuring luminance.
+            composite = Color.Resolved(
+                colorSpace: .sRGB,
+                red: color.red * opacity + surface.red * (1 - opacity),
+                green: color.green * opacity + surface.green * (1 - opacity),
+                blue: color.blue * opacity + surface.blue * (1 - opacity)
+            )
         }
 
-        red = composite(color.linearRed, over: surface.linearRed)
-        green = composite(color.linearGreen, over: surface.linearGreen)
-        blue = composite(color.linearBlue, over: surface.linearBlue)
+        // Negative or above-one components can represent valid Display P3 colors.
+        red = Double(composite.linearRed)
+        green = Double(composite.linearGreen)
+        blue = Double(composite.linearBlue)
     }
 
     private var luminance: Double {

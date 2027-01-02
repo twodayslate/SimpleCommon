@@ -67,9 +67,9 @@ final class UIColorContrastTests: XCTestCase {
     func testTranslucentColorCompositesOverSurface() {
         let tint = UIColor.white.withAlphaComponent(0.1).contrasting(against: .white, over: .black)
 
-        // Compositing in linear sRGB produces luminance 0.1, or sRGB 0.34919021.
+        // Default compositing blends non-linear sRGB components.
         for style in [UIUserInterfaceStyle.light, .dark] {
-            assertGray(tint, equals: 0.34919021, style: style)
+            assertGray(tint, equals: 0.1, style: style)
         }
     }
 
@@ -95,6 +95,31 @@ final class UIColorContrastTests: XCTestCase {
 
         assertGray(adjusted, equals: 0.58383149, style: .light)
         assertGray(adjusted, equals: 0, style: .dark)
+    }
+
+    func testTranslucentColorsChooseWhiteAndPreserveVisibleGray() {
+        let background = UIColor.black.withAlphaComponent(0.6)
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            assertGray(background.contrastingForeground(over: .white), equals: 1, style: style)
+            assertGray(background.contrasting(against: .white), equals: 0.4, style: style)
+        }
+    }
+
+    func testDisplayP3ReferenceMeetsMinimumRatio() throws {
+        let reference = UIColor(displayP3Red: 0.85, green: 0, blue: 0, alpha: 1)
+        let adjusted = UIColor.black.contrasting(against: reference, minimumRatio: 4.5)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            assertGray(reference.contrastingForeground(over: .white), equals: 1, style: style)
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            func luminance(_ color: UIColor) throws -> CGFloat {
+                let converted = try XCTUnwrap(color.resolvedColor(with: traits).cgColor.converted(to: space, intent: .relativeColorimetric, options: nil))
+                let components = try XCTUnwrap(converted.components)
+                return 0.2126 * components[0] + 0.7152 * components[1] + 0.0722 * components[2]
+            }
+            let ratio = try (luminance(adjusted) + 0.05) / (luminance(reference) + 0.05)
+            XCTAssertGreaterThanOrEqual(ratio, 4.5 - 0.00001)
+        }
     }
 }
 #endif
