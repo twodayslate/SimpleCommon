@@ -91,7 +91,10 @@ final class UIColorContrastTests: XCTestCase {
     }
 
     func testContrastingFollowsDynamicSurface() {
-        let adjusted = UIColor.clear.contrasting(against: .white, over: .systemBackground)
+        let surface = UIColor { traits in
+            traits.userInterfaceStyle == .dark ? .black : .white
+        }
+        let adjusted = UIColor.clear.contrasting(against: .white, over: surface)
 
         assertGray(adjusted, equals: 0.58383149, style: .light)
         assertGray(adjusted, equals: 0, style: .dark)
